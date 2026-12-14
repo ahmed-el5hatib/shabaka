@@ -1,3 +1,5 @@
+# shabaka - Wi-Fi audit toolkit
+
 ## Legal and ethical use
 
 shabaka sends deauthentication frames and captures handshakes. That is lawful only on a
@@ -16,8 +18,6 @@ responsibility, not the author's. Nothing here is legal advice.
 The same boundary applies to the Devices screen: it discovers devices, checks which ports
 answer and gives you the hardening line. It never logs in to, authenticates against, or
 changes a device on the network.
-
-# shabaka - Wi-Fi audit toolkit
 
 ```
 el5hatib
