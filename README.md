@@ -465,6 +465,12 @@ done: it holds a recovered credential in the clear when one was recovered.
 ```
 
 ## What has not been proven on real hardware
+
+The parsers are tested against real captures, checked in under `tests/fixtures/` with the page each
+one came from in `tests/fixtures/PROVENANCE.md`; what remains unproven is the radio path itself.
+The suite already earned its keep: aircrack-ng's own `test/wpa.cap` ends its exchange with a
+message 4 that does not set the secure bit, and the reader had been calling that a second message 2.
+
 - The cards table is read from published sources, not from cards this project has run. No row
   has been tested here, which is why none of them says "supported".
 
