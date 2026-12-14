@@ -8,6 +8,7 @@ use crate::app::Screen;
 pub const COMMON: &[(&str, &str)] = &[
     ("y", "copy the result this screen is showing"),
     ("?", "this list"),
+    ("P", "passive mode: transmit nothing at all"),
     ("esc", "back"),
     ("q", "quit"),
 ];
@@ -16,6 +17,7 @@ pub const COMMON: &[(&str, &str)] = &[
 pub const MENU_COMMON: &[(&str, &str)] = &[
     ("y", "copy the result this screen is showing"),
     ("?", "this list"),
+    ("P", "passive mode: transmit nothing at all"),
     ("esc  q", "quit"),
 ];
 

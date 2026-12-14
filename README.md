@@ -382,6 +382,16 @@ counts down for eight seconds first. Every exit path sends SIGTERM, which restor
    information bits. M1 and M2 must both be present before it says "captured".
 5. If it is still incomplete, retry with the next approach rather than reporting nothing.
 
+## Passive mode
+
+`P` on any screen puts the whole tool in passive mode: nothing is transmitted. The steps that only
+listen keep working (the scan, the target list, the RSN read for WPA3, the devices list, the
+coverage trace, the report), and every step that would put a frame on the air refuses and says so in
+the status bar: deauth, the PMKID request, the WPS attack, the WEP path, the enterprise twin and the
+lookalike page. The status bar reads "passive mode: nothing is transmitted" while it is on, the
+session log records each step that was blocked, and `P` again allows them. The auto test does not
+ask about deauth frames while it is on; it waits for a natural reconnect instead.
+
 ## Two rules that do not move
 
 1. **The adapter always comes back to managed mode.** On exit, on Ctrl+C, on SIGTERM and

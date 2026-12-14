@@ -1318,6 +1318,7 @@ fn draw_report(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let left = match &app.message {
         Some(message) => message.as_str(),
+        None if app.passive => "passive mode: nothing is transmitted   P allows frames again",
         None => match app.screen {
             Screen::Menu => "↑↓ move   enter select   the letter beside a step jumps to it   q quit",
             _ => "esc back   q quit",
@@ -1325,7 +1326,8 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     };
     let left_colour = if app.message.is_some() { WARN } else { Color::Rgb(150, 160, 160) };
     let right = format!(
-        "{} · {}",
+        "{}{} · {}",
+        if app.passive { "passive · " } else { "" },
         if app.simulated() { "demo" } else { "real" },
         app.probe.summary()
     );

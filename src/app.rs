@@ -316,6 +316,7 @@ pub struct App {
     pub coverage: Vec<(String, String, Vec<i32>)>,
     pub report_text: String,
     pub help_open: bool,
+    pub passive: bool,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -420,6 +421,7 @@ impl App {
             coverage: Vec::new(),
             report_text: String::new(),
             help_open: false,
+            passive: false,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -665,6 +667,9 @@ impl App {
     }
 
     pub fn send_deauth(&mut self) {
+        if self.passive_stop(crate::passive::Action::Deauth) {
+            return;
+        }
         let target = match self.aps.get(self.deauth_sel).cloned() {
             Some(ap) => ap,
             None => {
@@ -690,6 +695,9 @@ impl App {
     }
 
     pub fn run_pmkid(&mut self) {
+        if self.passive_stop(crate::passive::Action::Pmkid) {
+            return;
+        }
         let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
             Some(i) => i,
             None => {
@@ -813,7 +821,18 @@ impl App {
                 }
             }
             AutoAction::AskDeauth => {
-                self.auto_prompt = true;
+                if self.passive {
+                    // nothing is transmitted, so there is no question to ask
+                    self.auto.deauth_asked = true;
+                    self.auto.deauth_ok = false;
+                    self.log(
+                        "passive",
+                        "no deauth frames sent: waiting for a natural reconnect".to_string(),
+                        true,
+                    );
+                } else {
+                    self.auto_prompt = true;
+                }
             }
             AutoAction::WaitCapture => {
                 self.auto.waited += std::time::Duration::from_millis(200);
@@ -854,6 +873,9 @@ impl App {
 
     /// PixieDust first, PIN as the fallback, against one row of the wash list.
     pub fn wps_attack(&mut self, mode: WpsMode) {
+        if self.passive_stop(crate::passive::Action::WpsAttack) {
+            return;
+        }
         if self.wps_attack_job.is_some() {
             return;
         }
@@ -923,6 +945,9 @@ impl App {
     }
 
     pub fn start_wep(&mut self) {
+        if self.passive_stop(crate::passive::Action::Wep) {
+            return;
+        }
         if self.wep_running {
             return;
         }
@@ -995,6 +1020,9 @@ impl App {
     }
 
     pub fn ent_start(&mut self) {
+        if self.passive_stop(crate::passive::Action::EnterpriseTwin) {
+            return;
+        }
         let target = match self.target.clone() {
             Some(t) => t,
             None => return,
@@ -1096,6 +1124,9 @@ impl App {
     }
 
     pub fn portal_start(&mut self) {
+        if self.passive_stop(crate::passive::Action::PortalPage) {
+            return;
+        }
         let target = match self.target.clone() {
             Some(t) => t,
             None => return,
@@ -1237,6 +1268,32 @@ impl App {
     /// What 'y' puts on the clipboard for the screen he is on: the recovered
     /// passphrase, the hashcat line, the BSSID of the network he picked, or the
     /// report itself. None means this screen has no result yet.
+    /// True when passive mode stopped this action; the message is already set.
+    fn passive_stop(&mut self, action: crate::passive::Action) -> bool {
+        match crate::passive::refusal(self.passive, action) {
+            Some(why) => {
+                self.log("passive", why.clone(), false);
+                self.message = Some(why);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn toggle_passive(&mut self) {
+        self.passive = !self.passive;
+        let note = if self.passive {
+            for action in crate::passive::Action::ALL {
+                self.log("passive", format!("blocked: {}", action.label()), true);
+            }
+            "passive mode on: nothing is transmitted until P is pressed again"
+        } else {
+            "passive mode off: the steps that send frames are allowed again"
+        };
+        self.log("passive", note.to_string(), true);
+        self.message = Some(note.to_string());
+    }
+
     pub fn copy_text(&self) -> Option<String> {
         let hashcat_line = || {
             let path = self.session.path("captures/handshake.22000");
@@ -1932,6 +1989,10 @@ impl App {
         }
         // '?' asks for the key list, unless the screen is taking text
         let typing = self.pass_input.is_some() || self.export_input.is_some() || self.tools_pending.is_some();
+        if code == KeyCode::Char('P') && !typing {
+            self.toggle_passive();
+            return;
+        }
         if code == KeyCode::Char('?') && !typing {
             self.help_open = true;
             return;

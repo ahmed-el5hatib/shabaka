@@ -17,6 +17,7 @@ mod help;
 mod enterprise;
 mod model;
 mod parse;
+mod passive;
 mod plan;
 mod portal;
 mod safety;
