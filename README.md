@@ -347,14 +347,17 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
 
 Pick one network with the arrows and press Enter. Everything after that runs on its own: monitor
 mode, the scan, locking the channel, the capture, the handshake, the wordlist, the report, and the
-adapter handed back at the end. It asks one question, once, right before it sends deauth frames at
-your network; Enter sends them, Esc skips them and waits for a natural reconnect instead. `s`
-stops the run and still hands the adapter back. The manual screens are unchanged: this is the same
-steps driven from one place.
+adapter handed back at the end. Nothing is asked once it starts. Whether it sends deauth frames at
+your network is a decision from evidence, and the reason is written in the run log: PMF on means it
+goes for the PMKID instead, no client visible means there is nothing to knock off, a client with PMF
+off means a few frames then the capture. A 2.4 GHz only card keeps the scan on 2.4 GHz. Settings has
+one toggle, "ask before deauth", off by default, for anyone who wants the question back. `s` stops
+the run and still hands the adapter back. The manual screens are unchanged: this is the same steps
+driven from one place.
 
 ![Auto test, with the network picked](docs/screenshots/auto-test.png)
 
-![Auto test, the one question it asks](docs/screenshots/auto-test-prompt.png)
+![Auto test, the question, which only appears with "ask before deauth" turned on](docs/screenshots/auto-test-prompt.png)
 
 ![Auto test, the finished chain and the adapter back in managed mode](docs/screenshots/auto-test-done.png)
 

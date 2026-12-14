@@ -80,6 +80,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Coverage => draw_coverage(frame, rows[2], app),
         Screen::Report => draw_report(frame, rows[2], app),
         Screen::Cards => draw_cards(frame, rows[2], app),
+        Screen::Settings => draw_settings(frame, rows[2], app),
     }
 
     draw_status(frame, rows[3], app);
@@ -1420,6 +1421,43 @@ fn draw_cards(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(lines).block(panel(" the row he picked ")).wrap(Wrap { trim: false }),
         chunks[1],
+    );
+}
+
+fn draw_settings(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = [
+        (
+            "passive mode",
+            if app.passive { "on - nothing is transmitted" } else { "off - the steps that send frames may run" },
+        ),
+        (
+            "ask before deauth",
+            if app.ask_before_deauth {
+                "on - the auto run stops once to ask before sending frames"
+            } else {
+                "off - the auto run sends what its strategy decides, with the reason in the log"
+            },
+        ),
+    ];
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "  two toggles. the manual screens keep their own confirmations either way.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    for (i, (name, state)) in rows.iter().enumerate() {
+        let mark = if i == app.settings_sel { "▸ " } else { "  " };
+        let colour = if i == app.settings_sel { ACCENT } else { INK };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {mark}{:<18}", name), Style::new().fg(colour)),
+            Span::styled(*state, Style::new().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(hint("↑↓ pick   enter toggle   esc back"));
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(" settings ")).wrap(Wrap { trim: false }),
+        area,
     );
 }
 

@@ -97,6 +97,7 @@ pub fn keys(screen: Screen) -> &'static [(&'static str, &'static str)] {
         ],
         Screen::Coverage => &[("r", "clear the history")],
         Screen::Cards => &[("↑ ↓", "pick a card and read where its row comes from")],
+        Screen::Settings => &[("↑ ↓", "pick a toggle"), ("enter", "flip it")],
         Screen::Report => &[
             ("↑ ↓", "scroll"),
             ("enter", "write the report"),
@@ -133,6 +134,7 @@ mod tests {
         Screen::Coverage,
         Screen::Report,
         Screen::Cards,
+        Screen::Settings,
     ];
 
     #[test]

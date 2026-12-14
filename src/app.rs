@@ -47,6 +47,7 @@ pub enum Screen {
     Coverage,
     Report,
     Cards,
+    Settings,
 }
 
 pub struct Entry {
@@ -78,6 +79,7 @@ pub const MENU: &[Entry] = &[
     Entry { key: 'v', label: "Coverage", note: "signal per network over time" },
     Entry { key: 'r', label: "Report", note: "the session, written down" },
     Entry { key: 'u', label: "Cards", note: "will this adapter work, and where that comes from" },
+    Entry { key: 'S', label: "Settings", note: "the two toggles: passive mode, ask before deauth" },
 ];
 
 /// One letter per screen, so the menu does not depend on the arrow keys alone.
@@ -105,6 +107,7 @@ pub fn shortcut(key: char) -> Option<usize> {
         'v' => 19,
         'r' => 20,
         'u' => 21,
+        'S' => 22,
         _ => return None,
     };
     Some(index)
@@ -133,7 +136,8 @@ pub fn screen_for(index: usize) -> Screen {
         18 => Screen::Devices,
         19 => Screen::Coverage,
         20 => Screen::Report,
-        _ => Screen::Cards,
+        21 => Screen::Cards,
+        _ => Screen::Settings,
     }
 }
 
@@ -323,6 +327,10 @@ pub struct App {
     pub passive: bool,
     pub cards_sel: usize,
     pub auto_ask_deauth: bool,
+    /// Off by default: the auto run decides about deauth itself and does not
+    /// stop to ask. A person who wants the question back turns this on.
+    pub ask_before_deauth: bool,
+    pub settings_sel: usize,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -430,6 +438,8 @@ impl App {
             passive: false,
             cards_sel: 0,
             auto_ask_deauth: true,
+            ask_before_deauth: false,
+            settings_sel: 0,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -873,8 +883,17 @@ impl App {
                         "no deauth frames sent: waiting for a natural reconnect".to_string(),
                         true,
                     );
-                } else {
+                } else if self.ask_before_deauth {
                     self.auto_prompt = true;
+                } else {
+                    // hands-off: the strategy decided frames are worth sending,
+                    // so they go, and the log says so with the reason
+                    self.log(
+                        "auto",
+                        "sending the frames without asking: the strategy decided, and ask-before-deauth is off".to_string(),
+                        true,
+                    );
+                    self.answer_deauth(true);
                 }
             }
             AutoAction::WaitCapture => {
@@ -2442,6 +2461,23 @@ impl App {
                 KeyCode::Enter => self.scan_devices(),
                 KeyCode::Char('k') => self.remember_device(),
                 KeyCode::Char('x') => self.forget_device(),
+                _ => {}
+            },
+            Screen::Settings => match code {
+                KeyCode::Up | KeyCode::Down => self.settings_sel = (self.settings_sel + 1) % 2,
+                KeyCode::Enter => match self.settings_sel {
+                    0 => self.toggle_passive(),
+                    _ => {
+                        self.ask_before_deauth = !self.ask_before_deauth;
+                        let note = if self.ask_before_deauth {
+                            "ask before deauth: on - the auto run stops once to ask"
+                        } else {
+                            "ask before deauth: off - the auto run sends what the strategy decides"
+                        };
+                        self.log("settings", note.to_string(), true);
+                        self.message = Some(note.to_string());
+                    }
+                },
                 _ => {}
             },
             Screen::Cards => match code {

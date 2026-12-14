@@ -92,12 +92,12 @@ fn main() -> io::Result<()> {
         }
         app.auto_sel = 0;
         app.auto_start();
-        let mut answered = false;
+        // nothing is answered here: the chain has to reach the report on its own
+        let mut prompted = false;
         for _ in 0..600 {
             app.tick();
-            if app.auto_prompt && !answered {
-                answered = true;
-                app.answer_deauth(true);
+            if app.auto_prompt {
+                prompted = true;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
             if !app.auto.running {
@@ -105,11 +105,12 @@ fn main() -> io::Result<()> {
             }
         }
         println!(
-            "selftest-auto running={} report={} monitor={} stop={}",
+            "selftest-auto running={} report={} monitor={} stop={} prompted={}",
             app.auto.running,
             !app.report_text.is_empty(),
             app.mon.is_some(),
-            app.auto.stop.clone().unwrap_or_else(|| "-".to_string())
+            app.auto.stop.clone().unwrap_or_else(|| "-".to_string()),
+            prompted
         );
         println!("selftest-auto steps: {:?}", app.auto.steps);
         app.shutdown();

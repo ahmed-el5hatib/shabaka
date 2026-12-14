@@ -25,8 +25,9 @@ pub enum Action {
     WaitScan,
     LockTarget,
     StartCapture,
-    /// The one question in the whole chain: send frames at this network, or
-    /// wait for a natural reconnect instead.
+    /// Where the chain decides about frames at this network: the strategy
+    /// answers it from evidence, and the only time it stops to ask is when the
+    /// "ask before deauth" setting is turned on.
     AskDeauth,
     WaitCapture,
     RunWordlist,
@@ -43,7 +44,7 @@ impl Action {
             Action::WaitScan => "waiting for the scan",
             Action::LockTarget => "lock the network he picked",
             Action::StartCapture => "start the capture",
-            Action::AskDeauth => "ask once about deauth",
+            Action::AskDeauth => "decide about deauth",
             Action::WaitCapture => "waiting for a handshake",
             Action::RunWordlist => "run the wordlist",
             Action::WriteReport => "write the report",

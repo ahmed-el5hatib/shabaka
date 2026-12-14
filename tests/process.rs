@@ -122,6 +122,10 @@ fn the_auto_chain_runs_to_a_report_and_restores_the_adapter() {
         stdout.contains("stop=-"),
         "the chain stopped early: {stdout}"
     );
+    assert!(
+        stdout.contains("prompted=false"),
+        "the chain asked something after the run started: {stdout}"
+    );
 
     let log = session_log(&home);
     assert!(log.contains("\"step\":\"auto\""), "the run was not logged as an auto run: {log}");
