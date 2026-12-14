@@ -119,6 +119,15 @@ pub struct Auto {
 }
 
 impl Auto {
+    /// The wait window, measured on the real clock. It used to be counted in
+    /// ticks, so "60 seconds" of waiting finished in a second or two and the
+    /// window a person is told to act inside did not exist.
+    pub fn wait_elapsed(&mut self) -> Duration {
+        let started = *self.wait_started.get_or_insert_with(std::time::Instant::now);
+        self.waited = started.elapsed();
+        self.waited
+    }
+
     pub fn new() -> Auto {
         Auto { frames: 8, ..Default::default() }
     }
@@ -481,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_locked_pass_that_sees_no_client_skips_the_handshake_wait() {
-        let mut auto = picked();
+        let auto = picked();
         let facts = Facts {
             client_checked: true,
             monitor_on: true,
@@ -491,5 +500,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(auto.next(&facts), Action::WriteReport, "no client, so no handshake to wait for");
+    }
+
+    #[test]
+    fn the_wait_window_is_measured_on_the_real_clock_not_counted_in_ticks() {
+        let mut auto = picked();
+        auto.wait_started = None;
+        let first = auto.wait_elapsed();
+        assert!(first < Duration::from_millis(50), "a fresh window has just started");
+        std::thread::sleep(Duration::from_millis(1100));
+        let second = auto.wait_elapsed();
+        assert!(
+            second >= Duration::from_millis(1000),
+            "a second of waiting has to be a second: {second:?}"
+        );
+    }
+
+    #[test]
+    fn a_window_that_has_run_its_full_two_minutes_moves_on_to_the_report() {
+        let mut auto = picked();
+        auto.deauth_asked = true;
+        auto.wait_started = Some(std::time::Instant::now() - Duration::from_secs(130));
+        let waited = auto.wait_elapsed();
+        assert!(waited >= Duration::from_secs(120), "130 seconds of real time is past the window");
+        let facts = Facts {
+            client_checked: true,
+            monitor_on: true,
+            clients: 1,
+            aps: 4,
+            target_locked: true,
+            capturing: true,
+            ..Default::default()
+        };
+        assert_eq!(auto.next(&facts), Action::WriteReport);
     }
 }

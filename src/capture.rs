@@ -365,9 +365,35 @@ pub fn eapol_message(key_info: u16, key_data_len: u16) -> Option<u8> {
     })
 }
 
+/// What is actually in the capture file: every record, and the handshake
+/// messages among them. The frame count used to come from aircrack-ng's
+/// printed output, so "no frames at all" also covered "aircrack-ng is not
+/// installed, or printed something this build did not expect". Reading the
+/// file answers the question the run is actually asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Captured {
+    pub frames: u64,
+    pub eapol: u32,
+    pub complete: bool,
+}
+
+pub fn captured(path: &Path, bssid: &str) -> Result<Captured, String> {
+    let pcap = read_pcap(path)?;
+    let handshake = verify_in(&pcap, bssid);
+    Ok(Captured {
+        frames: pcap.records.len() as u64,
+        eapol: handshake.eapol,
+        complete: handshake.complete(),
+    })
+}
+
 /// Counts the four-way handshake messages present for this BSSID.
 pub fn verify(path: &Path, bssid: &str) -> Result<Verify, String> {
     let pcap = read_pcap(path)?;
+    Ok(verify_in(&pcap, bssid))
+}
+
+fn verify_in(pcap: &Pcap, bssid: &str) -> Verify {
     let wanted = bssid.to_ascii_lowercase();
     let mut out = Verify::default();
     for record in &pcap.records {
@@ -419,17 +445,17 @@ pub fn verify(path: &Path, bssid: &str) -> Result<Verify, String> {
             _ => {}
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
+/// Real frame bytes, shared with the tests that drive a whole capture through
+/// a stub airodump-ng: the point of those tests is that the frames are real.
+#[cfg(test)]
+pub mod fixtures {
+    pub const BSSID: [u8; 6] = [0x5c, 0xa6, 0xe6, 0x1b, 0x22, 0x0a];
 
-    const BSSID: [u8; 6] = [0x5c, 0xa6, 0xe6, 0x1b, 0x22, 0x0a];
-
-    fn pcap_with(records: Vec<Vec<u8>>) -> Vec<u8> {
+    pub fn pcap_with(records: Vec<Vec<u8>>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
         out.extend_from_slice(&2u16.to_le_bytes());
@@ -448,13 +474,13 @@ mod tests {
         out
     }
 
-    fn radiotap(frame: &[u8]) -> Vec<u8> {
+    pub fn radiotap(frame: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8, 0, 8, 0, 0, 0, 0, 0];
         out.extend_from_slice(frame);
         out
     }
 
-    fn beacon(mfpc: bool) -> Vec<u8> {
+    pub fn beacon(mfpc: bool) -> Vec<u8> {
         let mut frame = vec![0x80, 0x00, 0x00, 0x00];
         frame.extend_from_slice(&[0xff; 6]);
         frame.extend_from_slice(&BSSID);
@@ -473,7 +499,7 @@ mod tests {
         radiotap(&frame)
     }
 
-    fn eapol(msg: u8) -> Vec<u8> {
+    pub fn eapol(msg: u8) -> Vec<u8> {
         let mut frame = vec![0x08, 0x41, 0x00, 0x00]; // data, toDS
         frame.extend_from_slice(&BSSID); // addr1
         frame.extend_from_slice(&[0xf0, 0x18, 0x98, 0x11, 0x22, 0x33]); // addr2
@@ -508,12 +534,24 @@ mod tests {
         radiotap(&frame)
     }
 
-    fn write_temp(name: &str, records: Vec<Vec<u8>>) -> std::path::PathBuf {
+    pub fn write_temp(name: &str, records: Vec<Vec<u8>>) -> std::path::PathBuf {
+        use std::io::Write;
         let path = std::env::temp_dir().join(format!("shabaka-{name}-{}.pcap", std::process::id()));
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(&pcap_with(records)).unwrap();
         path
     }
+
+    /// A capture that demonstrably holds a full four-way handshake.
+    pub fn handshake_pcap() -> Vec<u8> {
+        pcap_with(vec![beacon(false), eapol(1), eapol(2), eapol(3), eapol(4)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{beacon, eapol, write_temp};
+    use super::*;
 
     #[test]
     fn reads_pmf_from_the_beacon() {

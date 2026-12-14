@@ -81,6 +81,7 @@ fn is_mac(s: &str) -> bool {
 
 /// aircrack-ng on a capture without a wordlist prints one line per network
 /// with the handshake count in parentheses.
+#[cfg(test)]
 pub fn parse_handshakes(text: &str) -> u32 {
     let mut total = 0;
     for line in text.lines() {
@@ -109,6 +110,7 @@ pub fn parse_handshakes(text: &str) -> u32 {
 }
 
 /// "Read 1234 packets."
+#[cfg(test)]
 pub fn parse_packets(text: &str) -> Option<u64> {
     for line in text.lines() {
         let l = line.trim();

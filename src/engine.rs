@@ -127,14 +127,17 @@ fn csv_path(prefix: &Path) -> PathBuf {
 
 /// The capture's own command line, built in one place so the screen and the
 /// report can both show exactly what ran.
-fn capture_args(prefix: &Path, bssid: &str, channel: u16, iface: &str) -> Vec<String> {
+fn capture_args(prefix: &Path, channel: u16, iface: &str) -> Vec<String> {
+    // No --bssid. airodump-ng writes only the frames that match a filter, so a
+    // filter that does not match what the radio sees produces an empty capture
+    // from a capture that is running perfectly. Everything on the channel is
+    // recorded here, and the BSSID is applied when the file is read, where a
+    // mismatch costs a wrong handshake count instead of a silent zero.
     vec![
         "-w".to_string(),
         prefix.display().to_string(),
         "--output-format".to_string(),
         "csv,pcap".to_string(),
-        "--bssid".to_string(),
-        bssid.to_string(),
         "-c".to_string(),
         channel.to_string(),
         iface.to_string(),
@@ -275,6 +278,12 @@ pub struct Real {
     scan: Option<ScanProc>,
     capture: Option<ScanProc>,
     last_check: Option<Instant>,
+    /// The airodump-ng this engine starts. A test points it at a stub that
+    /// writes real frames, so the whole capture path can be exercised with no
+    /// radio and no aircrack-ng installed.
+    airodump: String,
+    /// The BSSID the running capture is filtering on, for reading its file.
+    capture_bssid: String,
     handshakes: u32,
     packets: u64,
     wep: Option<WepRun>,
@@ -290,6 +299,8 @@ impl Real {
             scan: None,
             capture: None,
             last_check: None,
+            airodump: "airodump-ng".to_string(),
+            capture_bssid: String::new(),
             handshakes: 0,
             packets: 0,
             wep: None,
@@ -299,13 +310,18 @@ impl Real {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_airodump(&mut self, program: &str) {
+        self.airodump = program.to_string();
+    }
+
     pub fn start_scan(&mut self, iface: &str, channel: Option<u16>, dir: &Path) -> Result<(), String> {
         self.stop_scan();
         let folder = dir.join("scan");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let prefix = folder.join("scan");
         let log = folder.join("airodump.log");
-        let mut cmd = Command::new("airodump-ng");
+        let mut cmd = Command::new(&self.airodump);
         // As close to the bare `airodump-ng <iface>` that works on his card as
         // the CSV parse needs: the interface positionally, one write prefix,
         // one output format. No band argument at all, because a 2.4 GHz only
@@ -337,7 +353,7 @@ impl Real {
         let prefix = folder.join("locked");
         let log = folder.join("locked.log");
         let err = folder.join("locked.err");
-        let mut cmd = Command::new("airodump-ng");
+        let mut cmd = Command::new(&self.airodump);
         cmd.args([
             "-w",
             &prefix.display().to_string(),
@@ -465,8 +481,8 @@ impl Real {
         let prefix = folder.join("handshake");
         let log = folder.join("airodump.log");
         let err = folder.join("airodump.err");
-        let mut cmd = Command::new("airodump-ng");
-        cmd.args(capture_args(&prefix, bssid, channel, iface));
+        let mut cmd = Command::new(&self.airodump);
+        cmd.args(capture_args(&prefix, channel, iface));
         let handle = fs::File::create(&log)
             .map_err(|e| format!("could not open {}: {e}", log.display()))?;
         let handle2 = fs::File::create(&err)
@@ -475,6 +491,7 @@ impl Real {
         let cmdline = show_cmd("airodump-ng", &cmd);
         let child = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
         self.capture = Some(ScanProc { child, prefix, log, err, iface: iface.to_string(), cmdline });
+        self.capture_bssid = bssid.to_string();
         self.handshakes = 0;
         self.packets = 0;
         self.last_check = None;
@@ -495,8 +512,14 @@ impl Real {
         self.capture.as_ref().map(|p| death_note(&p.err, &p.log))
     }
 
-    /// (packets seen, handshakes captured). aircrack-ng on the capture file is
-    /// the check, run at most every two seconds.
+    /// (frames in the capture file, handshakes captured). Read from the file
+    /// itself, at most every two seconds.
+    ///
+    /// This used to run aircrack-ng and read its printed "Read N packets" line.
+    /// That made the frame count a fact about aircrack-ng rather than about the
+    /// capture: with aircrack-ng missing, or printing something this build did
+    /// not match, a capture that was recording perfectly well reported zero
+    /// frames, and the run said "the adapter was not capturing".
     pub fn poll_capture(&mut self) -> (u64, u32) {
         let due = self.last_check.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
         if due {
@@ -504,16 +527,9 @@ impl Real {
                 self.last_check = Some(Instant::now());
                 let path = cap_path(&proc.prefix);
                 if path.exists() {
-                    if let Ok(out) = Command::new("aircrack-ng").arg(&path).output() {
-                        let text = format!(
-                            "{}{}",
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr)
-                        );
-                        self.handshakes = parse::parse_handshakes(&text);
-                        if let Some(p) = parse::parse_packets(&text) {
-                            self.packets = p;
-                        }
+                    if let Ok(found) = crate::capture::captured(&path, &self.capture_bssid) {
+                        self.packets = found.frames;
+                        self.handshakes = if found.complete { 1 } else { 0 };
                     }
                 }
             }
@@ -1637,21 +1653,15 @@ mod capture_start_tests {
     use super::*;
 
     #[test]
-    fn the_capture_command_targets_the_bssid_on_its_channel_on_the_given_interface() {
-        let args = capture_args(Path::new("/tmp/s/captures/handshake"), "AA:BB:CC:DD:EE:FF", 11, "wlan1mon");
+    fn the_capture_command_locks_the_channel_and_records_everything_on_it() {
+        let args = capture_args(Path::new("/tmp/s/captures/handshake"), 11, "wlan1mon");
         assert_eq!(
             args,
-            vec![
-                "-w",
-                "/tmp/s/captures/handshake",
-                "--output-format",
-                "csv,pcap",
-                "--bssid",
-                "AA:BB:CC:DD:EE:FF",
-                "-c",
-                "11",
-                "wlan1mon"
-            ]
+            vec!["-w", "/tmp/s/captures/handshake", "--output-format", "csv,pcap", "-c", "11", "wlan1mon"]
+        );
+        assert!(
+            !args.iter().any(|a| a == "--bssid"),
+            "a bssid filter that does not match the radio writes an empty capture"
         );
     }
 
@@ -1665,5 +1675,140 @@ mod capture_start_tests {
         ];
         assert_eq!(foreign_airodumps(&cmdlines, "wlan1mon"), vec![11, 14]);
         assert!(foreign_airodumps(&cmdlines, "wlan9mon").is_empty());
+    }
+}
+#[cfg(test)]
+mod stub_airodump_tests {
+    //! The capture path, driven for real against a stub airodump-ng that writes
+    //! a real .cap and a real two-section CSV. No radio, no aircrack-ng, no
+    //! airodump-ng installed: if the stage cannot see a handshake in a capture
+    //! that demonstrably holds one, the bug is in this code.
+
+    use super::*;
+    use std::io::Write;
+
+    const BSSID: &str = "5C:A6:E6:1B:22:0A";
+
+    /// A stub that behaves like airodump-ng where it matters: it takes the
+    /// arguments, writes `<prefix>-01.cap` and `<prefix>-01.csv`, and keeps
+    /// running.
+    fn stub(dir: &Path, cap: &[u8], csv: &str) -> String {
+        let cap_path = dir.join("fixture.cap");
+        let csv_path = dir.join("fixture.csv");
+        std::fs::write(&cap_path, cap).unwrap();
+        std::fs::write(&csv_path, csv).unwrap();
+        let script = dir.join("airodump-stub");
+        let body = format!(
+            "#!/bin/sh\nprefix=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -w) shift; prefix=\"$1\";;\n  esac\n  shift\ndone\ncp {cap} \"${{prefix}}-01.cap\"\ncp {csv} \"${{prefix}}-01.csv\"\nsleep 30\n",
+            cap = cap_path.display(),
+            csv = csv_path.display()
+        );
+        let mut f = std::fs::File::create(&script).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        drop(f);
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        script.display().to_string()
+    }
+
+    fn work_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("shabaka-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const CSV: &str = "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n5C:A6:E6:1B:22:0A, 2026-12-14 14:00:00, 2026-12-14 14:05:00, 11, 130, WPA2, CCMP TKIP, PSK, -48, 120, 0, 0.0.0.0, 4, test, \n\nStation MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs\nF0:18:98:11:22:33, 2026-12-14 14:01:00, 2026-12-14 14:05:00, -52, 41, 5C:A6:E6:1B:22:0A, \n";
+
+    #[test]
+    fn the_capture_stage_finds_a_handshake_in_a_capture_that_holds_one() {
+        let dir = work_dir("capture-stub");
+        let stub = stub(&dir, &crate::capture::fixtures::handshake_pcap(), CSV);
+        let session = dir.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let mut real = Real::new();
+        real.set_airodump(&stub);
+        // lo exists on every Linux box; the stub ignores which interface it was given
+        real.start_capture("lo", BSSID, 11, &session).expect("the capture must start");
+        // the stub writes the file at once; the poll is on a two second clock,
+        // so give it that and one more turn
+        let mut frames = 0;
+        let mut handshakes = 0;
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(1100));
+            let (f, h) = real.poll_capture();
+            frames = f;
+            handshakes = h;
+            if handshakes > 0 {
+                break;
+            }
+        }
+        real.stop_capture();
+        assert!(frames >= 5, "the capture file holds five frames, the stage saw {frames}");
+        assert_eq!(handshakes, 1, "the file holds a complete four-way handshake");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frames_on_the_channel_are_recorded_even_when_they_are_not_the_target() {
+        let dir = work_dir("capture-other-bssid");
+        let other = crate::capture::fixtures::pcap_with(vec![
+            crate::capture::fixtures::beacon(false),
+            crate::capture::fixtures::eapol(1),
+        ]);
+        let stub = stub(&dir, &other, CSV);
+        let session = dir.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let mut real = Real::new();
+        real.set_airodump(&stub);
+        // a capture that is told to look for a different network than the one
+        // in the file must still report the frames it recorded
+        real.start_capture("lo", "00:11:22:33:44:55", 11, &session).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let (frames, handshakes) = real.poll_capture();
+        real.stop_capture();
+        assert!(frames >= 2, "the frames on the channel are real, saw {frames}");
+        assert_eq!(handshakes, 0, "but they are not a handshake for this bssid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_capture_stage_says_zero_frames_for_a_capture_that_holds_none() {
+        let dir = work_dir("capture-empty");
+        // a pcap header with no records at all: the file exists, the radio
+        // heard nothing
+        let stub = stub(&dir, &crate::capture::fixtures::pcap_with(vec![]), CSV);
+        let session = dir.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let mut real = Real::new();
+        real.set_airodump(&stub);
+        real.start_capture("lo", BSSID, 11, &session).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let (frames, handshakes) = real.poll_capture();
+        real.stop_capture();
+        assert_eq!(frames, 0);
+        assert_eq!(handshakes, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_locked_client_pass_sees_the_station_the_scan_reports() {
+        let dir = work_dir("locked-stub");
+        let stub = stub(&dir, &crate::capture::fixtures::pcap_with(vec![]), CSV);
+        let session = dir.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let mut real = Real::new();
+        real.set_airodump(&stub);
+        real.start_scan_target("lo", 11, BSSID, &session).expect("the locked pass must start");
+        std::thread::sleep(Duration::from_millis(200));
+        let aps = real.poll_scan();
+        let clients = real.clients();
+        real.stop_scan();
+        assert_eq!(clients.len(), 1, "the station section has one station");
+        assert_eq!(clients[0].bssid, BSSID, "and it is on the target");
+        assert_eq!(aps.len(), 1);
+        assert_eq!(aps[0].clients, 1, "the scan row shows it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

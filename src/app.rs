@@ -1402,8 +1402,7 @@ impl App {
                     }
                 }
                 // the real clock, not a per-tick counter
-                let started = *self.auto.wait_started.get_or_insert_with(std::time::Instant::now);
-                self.auto.waited = started.elapsed();
+                self.auto.wait_elapsed();
                 // A handshake exists only at the moment a client associates, so
                 // the capture has to be running while that happens, and he has
                 // to be told to make it happen.
