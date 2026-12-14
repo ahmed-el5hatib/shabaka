@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::widgets::ListState;
 
 use crate::attacks::{Rogue, Wpa3Mode, WpsAttempt, WpsMode};
+use crate::auto::{Action as AutoAction, Auto, Facts};
 use crate::engine::{Engine, Job};
 use crate::capture::{Pmf, Verify};
 use crate::enterprise::{self, Capture};
@@ -24,6 +25,7 @@ use crate::wordlist::{self, BuildSpec, Mutation, Plan, Profile};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Menu,
+    Auto,
     Preflight,
     Adapters,
     Monitor,
@@ -53,6 +55,7 @@ pub struct Entry {
 }
 
 pub const MENU: &[Entry] = &[
+    Entry { key: 'A', label: "Auto test", note: "pick one, then the whole run" },
     Entry { key: 'p', label: "Preflight", note: "adapters, capabilities, toolchain" },
     Entry { key: 'a', label: "Adapters", note: "pick the card" },
     Entry { key: 'm', label: "Monitor mode", note: "on, and always back to managed" },
@@ -78,26 +81,27 @@ pub const MENU: &[Entry] = &[
 /// One letter per screen, so the menu does not depend on the arrow keys alone.
 pub fn shortcut(key: char) -> Option<usize> {
     let index = match key {
-        'p' => 0,
-        'a' => 1,
-        'm' => 2,
-        's' => 3,
-        't' => 4,
-        'h' => 5,
-        'd' => 6,
-        'k' => 7,
-        'w' => 8,
-        '3' => 9,
-        'e' => 10,
-        'x' => 11,
-        'g' => 12,
-        'c' => 13,
-        'l' => 14,
-        'b' => 15,
-        'o' => 16,
-        'n' => 17,
-        'v' => 18,
-        'r' => 19,
+        'A' => 0,
+        'p' => 1,
+        'a' => 2,
+        'm' => 3,
+        's' => 4,
+        't' => 5,
+        'h' => 6,
+        'd' => 7,
+        'k' => 8,
+        'w' => 9,
+        '3' => 10,
+        'e' => 11,
+        'x' => 12,
+        'g' => 13,
+        'c' => 14,
+        'l' => 15,
+        'b' => 16,
+        'o' => 17,
+        'n' => 18,
+        'v' => 19,
+        'r' => 20,
         _ => return None,
     };
     Some(index)
@@ -105,25 +109,26 @@ pub fn shortcut(key: char) -> Option<usize> {
 
 pub fn screen_for(index: usize) -> Screen {
     match index {
-        0 => Screen::Preflight,
-        1 => Screen::Adapters,
-        2 => Screen::Monitor,
-        3 => Screen::Scan,
-        4 => Screen::Target,
-        5 => Screen::Capture,
-        6 => Screen::Deauth,
-        7 => Screen::Pmkid,
-        8 => Screen::Wps,
-        9 => Screen::Wpa3,
-        10 => Screen::Wep,
-        11 => Screen::Enterprise,
-        12 => Screen::Rogue,
-        13 => Screen::Portal,
-        14 => Screen::Wordlist,
-        15 => Screen::Builder,
-        16 => Screen::Tools,
-        17 => Screen::Devices,
-        18 => Screen::Coverage,
+        0 => Screen::Auto,
+        1 => Screen::Preflight,
+        2 => Screen::Adapters,
+        3 => Screen::Monitor,
+        4 => Screen::Scan,
+        5 => Screen::Target,
+        6 => Screen::Capture,
+        7 => Screen::Deauth,
+        8 => Screen::Pmkid,
+        9 => Screen::Wps,
+        10 => Screen::Wpa3,
+        11 => Screen::Wep,
+        12 => Screen::Enterprise,
+        13 => Screen::Rogue,
+        14 => Screen::Portal,
+        15 => Screen::Wordlist,
+        16 => Screen::Builder,
+        17 => Screen::Tools,
+        18 => Screen::Devices,
+        19 => Screen::Coverage,
         _ => Screen::Report,
     }
 }
@@ -273,6 +278,9 @@ pub struct App {
     pub wep_ivs: u64,
     pub wep_key: Option<String>,
     pub wep_note: Option<String>,
+    pub auto: Auto,
+    pub auto_sel: usize,
+    pub auto_prompt: bool,
     pub ent: EntState,
     pub rogue: Vec<Rogue>,
     pub rogue_note: Option<String>,
@@ -373,6 +381,9 @@ impl App {
             wep_ivs: 0,
             wep_key: None,
             wep_note: None,
+            auto: Auto::new(),
+            auto_sel: 0,
+            auto_prompt: false,
             ent: EntState::new(),
             rogue: Vec::new(),
             rogue_note: None,
@@ -700,6 +711,141 @@ impl App {
         };
         self.log("wps", format!("wash on {iface}"), true);
         self.wps_job = Some(self.engine.wps(&iface));
+    }
+
+    // ---- the auto test -------------------------------------------------
+
+    /// One pick, then the chain runs itself. The target comes from the scanned
+    /// list, the same way the deauth screen picks one.
+    pub fn auto_start(&mut self) {
+        let ap = match self.aps.get(self.auto_sel).cloned() {
+            Some(ap) => ap,
+            None => {
+                self.message = Some("scan first: the network is picked from the list".to_string());
+                return;
+            }
+        };
+        if self.iface.is_none() {
+            if let Some(adapter) = self.probe.adapters.first() {
+                self.iface = Some(adapter.name.clone());
+            }
+        }
+        self.target = Some(ap.clone());
+        self.auto.begin(&ap.ssid, &ap.bssid);
+        self.auto_prompt = false;
+        self.log("auto", format!("started on {} {}", ap.ssid, ap.bssid), true);
+        self.message = Some(format!("auto test: {}", ap.ssid));
+    }
+
+    pub fn auto_facts_public(&self) -> Facts {
+        self.auto_facts()
+    }
+
+    /// The one question in the chain, answered from the keyboard or from the
+    /// headless self test.
+    pub fn answer_deauth(&mut self, yes: bool) {
+        self.auto_prompt = false;
+        self.auto.deauth_asked = true;
+        self.auto.deauth_ok = yes;
+        if yes {
+            self.send_deauth();
+        } else {
+            self.auto
+                .steps
+                .push("deauth: skipped, waiting for a natural reconnect".to_string());
+        }
+    }
+
+    fn auto_facts(&self) -> Facts {
+        Facts {
+            monitor_on: self.mon.is_some(),
+            scanning: self.scanning,
+            aps: self.aps.len(),
+            target_locked: self.target.is_some(),
+            capturing: self.capturing,
+            handshakes: self.handshakes,
+            cracked: self.crack_note.is_some() && self.crack_job.is_none(),
+            reported: !self.report_text.is_empty(),
+        }
+    }
+
+    fn auto_step(&mut self) {
+        if !self.auto.running || self.auto_prompt {
+            return;
+        }
+        let action: AutoAction = self.auto.next(&self.auto_facts());
+        let label = action.label().to_string();
+        if self.auto.steps.last() != Some(&label) {
+            self.auto.steps.push(label);
+            if self.auto.steps.len() > 40 {
+                self.auto.steps.remove(0);
+            }
+        }
+        match action {
+            AutoAction::EnableMonitor => {
+                if self.mon.is_none() {
+                    self.enable_monitor();
+                    if self.mon.is_none() {
+                        self.auto.stop_with("monitor mode did not come on");
+                    }
+                }
+            }
+            AutoAction::StartScan => {
+                self.start_scan();
+                if !self.scanning {
+                    self.auto.stop_with("the scan would not start");
+                }
+            }
+            AutoAction::WaitScan => {}
+            AutoAction::LockTarget => {
+                let bssid = self.auto.bssid.clone();
+                match self.aps.iter().position(|a| a.bssid == bssid) {
+                    Some(index) => self.lock_target(index),
+                    None => self.auto.stop_with("the network he picked is not in the scan any more"),
+                }
+            }
+            AutoAction::StartCapture => {
+                self.start_capture();
+                if !self.capturing {
+                    self.auto.stop_with("the capture would not start");
+                }
+            }
+            AutoAction::AskDeauth => {
+                self.auto_prompt = true;
+            }
+            AutoAction::WaitCapture => {
+                self.auto.waited += std::time::Duration::from_millis(200);
+            }
+            AutoAction::RunWordlist => {
+                // only start it once: the chain asks again every tick until the
+                // job reports back, and a second start would throw the first away
+                if self.crack_job.is_none() && self.crack_note.is_none() {
+                    self.run_crack();
+                    if self.crack_job.is_none() {
+                        self.auto.stop_with("no wordlist to run");
+                    }
+                }
+            }
+            AutoAction::WriteReport => {
+                if !self.report_text.is_empty() {
+                    return;
+                }
+                self.write_report();
+                if self.report_text.is_empty() {
+                    self.auto.stop_with("the report could not be written");
+                }
+            }
+            AutoAction::Restore => {
+                self.stop_capture();
+                if self.mon.is_some() {
+                    self.disable_monitor();
+                }
+                self.auto.finish();
+                self.log("auto", "finished: adapter restored", true);
+                self.message = Some("auto test finished, adapter back in managed mode".to_string());
+            }
+            AutoAction::Done => {}
+        }
     }
 
     // ---- the paths beyond the handshake --------------------------------
@@ -1400,6 +1546,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
+        self.auto_step();
 
         if self.scanning {
             if let Some(why) = self.engine.scan_exit() {
@@ -1765,6 +1912,17 @@ impl App {
             self.screen = Screen::Menu;
             return;
         }
+        // the auto test's one question: one Enter sends frames at his own
+        // network, escape skips it and the chain waits for a natural reconnect
+        if self.screen == Screen::Auto && self.auto_prompt {
+            match code {
+                KeyCode::Enter => self.answer_deauth(true),
+                KeyCode::Esc => self.answer_deauth(false),
+                _ => {}
+            }
+            return;
+        }
+
         // the enterprise twin stays off until the target's name is typed back,
         // so on that screen the keys belong to the field first
         if self.screen == Screen::Report && self.export_input.is_some() {
@@ -1932,6 +2090,25 @@ impl App {
                 KeyCode::Down => self.wps_sel = self.move_in(self.wps_rows.len(), self.wps_sel, 1),
                 KeyCode::Char('p') => self.wps_attack(WpsMode::PixieDust),
                 KeyCode::Char('i') => self.wps_attack(WpsMode::Pin),
+                _ => {}
+            },
+            Screen::Auto => match code {
+                KeyCode::Up => self.auto_sel = self.move_in(self.aps.len(), self.auto_sel, -1),
+                KeyCode::Down => self.auto_sel = self.move_in(self.aps.len(), self.auto_sel, 1),
+                KeyCode::Enter => {
+                    if !self.auto.running {
+                        self.auto_start();
+                    }
+                }
+                KeyCode::Char('s') => {
+                    if self.auto.running {
+                        self.auto.stop_with("stopped by hand");
+                        self.stop_capture();
+                        if self.mon.is_some() {
+                            self.disable_monitor();
+                        }
+                    }
+                }
                 _ => {}
             },
             Screen::Wpa3 => match code {

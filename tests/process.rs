@@ -98,3 +98,36 @@ fn sigterm_hands_the_adapter_back() {
     );
     let _ = fs::remove_dir_all(&home);
 }
+
+#[test]
+fn the_auto_chain_runs_to_a_report_and_restores_the_adapter() {
+    let home = home();
+    let output = Command::new(binary())
+        .args(["--selftest-auto"])
+        .env("HOME", &home)
+        .env("SHABAKA_SIM", "1")
+        .output()
+        .expect("could not start the binary");
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.success(), "the auto run did not exit cleanly: {stdout}");
+    assert!(
+        stdout.contains("report=true"),
+        "the chain did not end in a report: {stdout}"
+    );
+    assert!(
+        stdout.contains("monitor=false"),
+        "the chain left the adapter in monitor mode: {stdout}"
+    );
+    assert!(
+        stdout.contains("stop=-"),
+        "the chain stopped early: {stdout}"
+    );
+
+    let log = session_log(&home);
+    assert!(log.contains("\"step\":\"auto\""), "the run was not logged as an auto run: {log}");
+    assert!(
+        log.contains("finished: adapter restored"),
+        "the chain did not record the restore: {log}"
+    );
+    let _ = fs::remove_dir_all(&home);
+}

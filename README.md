@@ -146,6 +146,7 @@ rewrites this paragraph.
 | n | Devices | who is on the network, open ports, allowlist, per-device flags with fixes |
 | v | Coverage | signal per network over time, weak spots in red |
 | r | Report | the session written down, plus what to change |
+| A | Auto test | pick one network, then the whole chain runs itself |
 
 ### Menu
 
@@ -330,6 +331,21 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
 ![The report, evidence section](docs/screenshots/report.png)
 
 ![The report, findings and fixes](docs/screenshots/report-findings.png)
+
+### Auto test
+
+Pick one network with the arrows and press Enter. Everything after that runs on its own: monitor
+mode, the scan, locking the channel, the capture, the handshake, the wordlist, the report, and the
+adapter handed back at the end. It asks one question, once, right before it sends deauth frames at
+your network; Enter sends them, Esc skips them and waits for a natural reconnect instead. `s`
+stops the run and still hands the adapter back. The manual screens are unchanged: this is the same
+steps driven from one place.
+
+![Auto test, with the network picked](docs/screenshots/auto-test.png)
+
+![Auto test, the one question it asks](docs/screenshots/auto-test-prompt.png)
+
+![Auto test, the finished chain and the adapter back in managed mode](docs/screenshots/auto-test-done.png)
 
 ### Capturing these on your own machine
 

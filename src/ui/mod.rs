@@ -67,6 +67,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Deauth => draw_deauth(frame, rows[2], app),
         Screen::Pmkid => draw_pmkid(frame, rows[2], app),
         Screen::Wps => draw_wps(frame, rows[2], app),
+        Screen::Auto => draw_auto(frame, rows[2], app),
         Screen::Wpa3 => draw_wpa3(frame, rows[2], app),
         Screen::Wep => draw_wep(frame, rows[2], app),
         Screen::Enterprise => draw_enterprise(frame, rows[2], app),
@@ -1457,4 +1458,81 @@ fn draw_portal(frame: &mut Frame, area: Rect, app: &App) {
         "type the ssid   enter arm / start   esc back"
     }));
     frame.render_widget(Paragraph::new(lower).block(panel(" who reached it ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_auto(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(12), Constraint::Min(4)])
+        .split(inset(area));
+
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "pick one network. everything after that runs on its own: monitor mode, scan, the lock,",
+        Style::new().fg(INK),
+    )));
+    lines.push(Line::from(Span::styled(
+        "capture, the handshake, the wordlist, the report, and the adapter handed back at the end.",
+        Style::new().fg(INK),
+    )));
+    lines.push(Line::from(Span::styled(
+        "it asks one question, once, before it sends deauth frames at your network.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    match app.aps.get(app.auto_sel) {
+        Some(ap) => {
+            lines.push(kv(
+                "network",
+                if ap.ssid.is_empty() { "<hidden>".to_string() } else { ap.ssid.clone() },
+                ACCENT,
+            ));
+            lines.push(kv("bssid", ap.bssid.clone(), INK));
+            lines.push(kv("channel", format!("{} ({})", ap.channel, ap.band().label()), INK));
+            lines.push(kv("encryption", ap.encryption(), INK));
+        }
+        None => lines.push(Line::from(Span::styled(
+            "no networks yet: scan first, then come back here",
+            Style::new().fg(BAD),
+        ))),
+    }
+    lines.push(Line::from(""));
+    if let Some(stop) = &app.auto.stop {
+        lines.push(Line::from(Span::styled(format!("  stopped: {stop}"), Style::new().fg(WARN))));
+    }
+    lines.push(hint(if app.auto.running {
+        "s stops the run and hands the adapter back   esc back"
+    } else {
+        "↑↓ pick   enter start the whole run   esc back"
+    }));
+    frame
+        .render_widget(Paragraph::new(lines).block(panel(" auto test ")).wrap(Wrap { trim: false }), chunks[0]);
+
+    let mut lower: Vec<Line> = Vec::new();
+    if app.auto_prompt {
+        lower.push(Line::from(Span::styled(
+            format!(
+                "  send {} deauth frames at \"{}\" ({}) to catch a handshake?",
+                app.auto.frames, app.auto.ssid, app.auto.bssid
+            ),
+            Style::new().fg(WARN).add_modifier(Modifier::BOLD),
+        )));
+        lower.push(Line::from(Span::styled(
+            "  this knocks its clients off for a moment. enter sends, esc skips and waits for a natural reconnect",
+            Style::new().fg(DIM),
+        )));
+    }
+    lower.push(Line::from(Span::styled("the run", Style::new().fg(ACCENT))));
+    if app.auto.steps.is_empty() {
+        lower.push(Line::from(Span::styled("  nothing started yet", Style::new().fg(DIM))));
+    }
+    for step in app.auto.steps.iter().rev().take(8).rev() {
+        lower.push(Line::from(Span::styled(format!("  · {step}"), Style::new().fg(INK))));
+    }
+    if app.auto.running && !app.auto_prompt {
+        let next = app.auto.next(&app.auto_facts_public());
+        lower.push(Line::from(Span::styled(format!("  → {}", next.label()), Style::new().fg(ACCENT))));
+    }
+    frame
+        .render_widget(Paragraph::new(lower).block(panel(" progress ")).wrap(Wrap { trim: false }), chunks[1]);
 }

@@ -1,0 +1,233 @@
+//! The auto test: he picks a network, and every step after that runs itself.
+//!
+//! The chain is decided from what the app already knows, so the order, the one
+//! question it asks and the stop conditions can be tested without a radio or a
+//! terminal. The app does the work; this module only says what comes next.
+
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Facts {
+    pub monitor_on: bool,
+    pub scanning: bool,
+    pub aps: usize,
+    pub target_locked: bool,
+    pub capturing: bool,
+    pub handshakes: u32,
+    pub cracked: bool,
+    pub reported: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    EnableMonitor,
+    StartScan,
+    WaitScan,
+    LockTarget,
+    StartCapture,
+    /// The one question in the whole chain: send frames at this network, or
+    /// wait for a natural reconnect instead.
+    AskDeauth,
+    WaitCapture,
+    RunWordlist,
+    WriteReport,
+    Restore,
+    Done,
+}
+
+impl Action {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Action::EnableMonitor => "put the adapter in monitor mode",
+            Action::StartScan => "scan for networks",
+            Action::WaitScan => "waiting for the scan",
+            Action::LockTarget => "lock the network he picked",
+            Action::StartCapture => "start the capture",
+            Action::AskDeauth => "ask once about deauth",
+            Action::WaitCapture => "waiting for a handshake",
+            Action::RunWordlist => "run the wordlist",
+            Action::WriteReport => "write the report",
+            Action::Restore => "hand the adapter back",
+            Action::Done => "done",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Auto {
+    pub running: bool,
+    pub ssid: String,
+    pub bssid: String,
+    pub frames: u32,
+    pub deauth_asked: bool,
+    pub deauth_ok: bool,
+    pub steps: Vec<String>,
+    pub stop: Option<String>,
+    /// How long the chain has been waiting for a handshake, so it can give up
+    /// and still write what it has.
+    pub waited: Duration,
+}
+
+impl Auto {
+    pub fn new() -> Auto {
+        Auto { frames: 8, ..Default::default() }
+    }
+
+    pub fn begin(&mut self, ssid: &str, bssid: &str) {
+        self.running = true;
+        self.ssid = ssid.to_string();
+        self.bssid = bssid.to_string();
+        self.deauth_asked = false;
+        self.deauth_ok = false;
+        self.steps.clear();
+        self.stop = None;
+        self.waited = Duration::from_secs(0);
+        self.steps.push(format!("target: {} {}", ssid, bssid));
+    }
+
+    pub fn stop_with(&mut self, why: impl Into<String>) {
+        self.running = false;
+        self.stop = Some(why.into());
+    }
+
+    pub fn finish(&mut self) {
+        self.running = false;
+        self.steps.push("finished".to_string());
+    }
+
+    /// What to do next, given what the app already has.
+    pub fn next(&self, facts: &Facts) -> Action {
+        if self.stop.is_some() {
+            return Action::Done;
+        }
+        if !facts.monitor_on {
+            return Action::EnableMonitor;
+        }
+        if facts.aps == 0 {
+            return if facts.scanning { Action::WaitScan } else { Action::StartScan };
+        }
+        if !facts.target_locked {
+            return Action::LockTarget;
+        }
+        if facts.handshakes == 0 {
+            if !facts.capturing {
+                return Action::StartCapture;
+            }
+            if !self.deauth_asked {
+                return Action::AskDeauth;
+            }
+            if self.waited > Duration::from_secs(60) {
+                // Nothing came. Write up what there is instead of hanging.
+                return if facts.reported { Action::Restore } else { Action::WriteReport };
+            }
+            return Action::WaitCapture;
+        }
+        if !facts.cracked {
+            return Action::RunWordlist;
+        }
+        if !facts.reported {
+            return Action::WriteReport;
+        }
+        Action::Restore
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked() -> Auto {
+        let mut auto = Auto::new();
+        auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A");
+        auto
+    }
+
+    #[test]
+    fn the_chain_runs_in_the_order_a_person_would() {
+        let mut auto = picked();
+        let mut facts = Facts::default();
+        assert_eq!(auto.next(&facts), Action::EnableMonitor);
+
+        facts.monitor_on = true;
+        assert_eq!(auto.next(&facts), Action::StartScan);
+
+        facts.scanning = true;
+        assert_eq!(auto.next(&facts), Action::WaitScan);
+
+        facts.aps = 6;
+        assert_eq!(auto.next(&facts), Action::LockTarget);
+
+        facts.target_locked = true;
+        assert_eq!(auto.next(&facts), Action::StartCapture);
+
+        facts.capturing = true;
+        assert_eq!(auto.next(&facts), Action::AskDeauth);
+
+        auto.deauth_asked = true;
+        assert_eq!(auto.next(&facts), Action::WaitCapture);
+
+        facts.handshakes = 1;
+        assert_eq!(auto.next(&facts), Action::RunWordlist);
+
+        facts.cracked = true;
+        assert_eq!(auto.next(&facts), Action::WriteReport);
+
+        facts.reported = true;
+        assert_eq!(auto.next(&facts), Action::Restore);
+    }
+
+    #[test]
+    fn the_deauth_question_is_asked_once_and_only_once() {
+        let mut auto = picked();
+        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        assert_eq!(auto.next(&facts), Action::AskDeauth);
+        auto.deauth_asked = true;
+        assert_eq!(auto.next(&facts), Action::WaitCapture);
+        assert_eq!(auto.next(&facts), Action::WaitCapture);
+    }
+
+    #[test]
+    fn saying_no_to_deauth_keeps_the_chain_going() {
+        let mut auto = picked();
+        auto.deauth_asked = true;
+        auto.deauth_ok = false;
+        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        assert_eq!(auto.next(&facts), Action::WaitCapture);
+        let mut with_handshake = facts;
+        with_handshake.handshakes = 1;
+        assert_eq!(auto.next(&with_handshake), Action::RunWordlist);
+    }
+
+    #[test]
+    fn a_handshake_that_never_comes_still_ends_in_a_report() {
+        let mut auto = picked();
+        auto.deauth_asked = true;
+        auto.waited = Duration::from_secs(61);
+        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        assert_eq!(auto.next(&facts), Action::WriteReport);
+    }
+
+    #[test]
+    fn a_stopped_chain_does_nothing_more() {
+        let mut auto = picked();
+        auto.stop_with("the scan found nothing");
+        assert_eq!(auto.next(&Facts::default()), Action::Done);
+        assert!(auto.stop.unwrap().contains("nothing"));
+    }
+
+    #[test]
+    fn every_step_says_what_it_is_doing() {
+        for action in [
+            Action::EnableMonitor,
+            Action::StartScan,
+            Action::LockTarget,
+            Action::StartCapture,
+            Action::AskDeauth,
+            Action::RunWordlist,
+            Action::WriteReport,
+            Action::Restore,
+        ] {
+            assert!(!action.label().is_empty());
+        }
+    }
+}

@@ -5,6 +5,7 @@
 
 mod advice;
 mod attacks;
+mod auto;
 mod audit;
 mod baseline;
 mod app;
@@ -60,7 +61,53 @@ fn main() -> io::Result<()> {
         println!("  --audit   scan the LAN, diff against the stored baseline, write a report and exit");
         println!("  --selftest-panic    internal: monitor mode on, then a deliberate panic, to prove the restore");
         println!("  --selftest-signal   internal: monitor mode on, then wait for SIGTERM");
+        println!("  --selftest-auto     internal: run the whole auto chain headless, then exit");
         println!("  --version print the version and exit");
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--selftest-auto") {
+        // The whole chain, headless, against the simulated engine: the test in
+        // tests/process.rs runs this and reads what it leaves behind.
+        let engine = engine::Engine::new(true);
+        let session = session::Session::new("simulated")?;
+        let mut app = app::App::new(probe, session, engine);
+        app.iface = Some("wlan0".to_string());
+        app.start_scan();
+        for _ in 0..60 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if !app.aps.is_empty() {
+                break;
+            }
+        }
+        if app.aps.is_empty() {
+            eprintln!("selftest-auto: the scan found nothing");
+            return Ok(());
+        }
+        app.auto_sel = 0;
+        app.auto_start();
+        let mut answered = false;
+        for _ in 0..600 {
+            app.tick();
+            if app.auto_prompt && !answered {
+                answered = true;
+                app.answer_deauth(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !app.auto.running {
+                break;
+            }
+        }
+        println!(
+            "selftest-auto running={} report={} monitor={} stop={}",
+            app.auto.running,
+            !app.report_text.is_empty(),
+            app.mon.is_some(),
+            app.auto.stop.clone().unwrap_or_else(|| "-".to_string())
+        );
+        println!("selftest-auto steps: {:?}", app.auto.steps);
+        app.shutdown();
         return Ok(());
     }
 
