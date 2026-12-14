@@ -133,14 +133,80 @@ struct ScanProc {
     child: Child,
     prefix: PathBuf,
     log: PathBuf,
+    /// The tool's stderr, on its own file. Sharing one file with stdout loses
+    /// the message: both handles share a file offset and overwrite each other.
+    err: PathBuf,
+    /// The interface and the exact command line, so a failure can be diagnosed
+    /// from the screen alone.
+    iface: String,
+    cmdline: String,
 }
 
-/// Last lines of the tool's own output, so a failure can be read later.
-fn tail_of(path: &Path, lines: usize) -> String {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let start = all.len().saturating_sub(lines);
-    all[start..].join(" | ")
+/// The command as it was run, for the failure message.
+fn show_cmd(program: &str, cmd: &Command) -> String {
+    let mut out = program.to_string();
+    for arg in cmd.get_args() {
+        out.push(' ');
+        out.push_str(&arg.to_string_lossy());
+    }
+    out
+}
+
+/// Terminal escape sequences out, so an error line can be shown as text.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(n) = chars.next() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The last thing the tool actually said, from one file, escapes removed and
+/// capped so it fits a footer. None when the file is empty or missing.
+fn last_line(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let cleaned = strip_ansi(&text);
+    let mut last: Option<String> = None;
+    for line in cleaned.split(['\n', '\r']) {
+        let t = line.trim();
+        if !t.is_empty() {
+            last = Some(if t.chars().count() > 220 {
+                format!("{}...", t.chars().take(217).collect::<String>())
+            } else {
+                t.to_string()
+            });
+        }
+    }
+    last
+}
+
+/// What the tool said when it died. stderr first, because that is where a
+/// failure goes; then stdout, because some tools print it there. Never empty:
+/// a tool that said nothing gets a sentence that says so.
+fn why_it_died(proc: &ScanProc) -> String {
+    death_note(&proc.err, &proc.log)
+}
+
+fn death_note(err: &Path, log: &Path) -> String {
+    if let Some(line) = last_line(err) {
+        return line;
+    }
+    if let Some(line) = last_line(log) {
+        return line;
+    }
+    "it wrote nothing to stderr or stdout".to_string()
 }
 
 impl ScanProc {
@@ -190,11 +256,13 @@ impl Real {
         if let Some(ch) = channel {
             cmd.arg("-c").arg(ch.to_string());
         }
+        let err = folder.join("airodump.err");
         let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
+        let handle2 = fs::File::create(&err).map_err(|e| e.to_string())?;
         cmd.stdout(Stdio::from(handle)).stderr(Stdio::from(handle2)).stdin(Stdio::null());
+        let cmdline = show_cmd("airodump-ng", &cmd);
         let child = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
-        self.scan = Some(ScanProc { child, prefix, log });
+        self.scan = Some(ScanProc { child, prefix, log, err, iface: iface.to_string(), cmdline });
         Ok(())
     }
 
@@ -224,8 +292,12 @@ impl Real {
         let proc = self.scan.as_mut()?;
         match proc.child.try_wait() {
             Ok(Some(status)) => {
-                let tail = tail_of(&proc.log, 3);
-                Some(format!("airodump-ng exited ({status}){}{tail}", if tail.is_empty() { "" } else { ": " }))
+                Some(format!(
+                    "airodump-ng exited ({status}) on {}: {} [ran: {}]",
+                    proc.iface,
+                    why_it_died(proc),
+                    proc.cmdline
+                ))
             }
             _ => None,
         }
@@ -235,8 +307,12 @@ impl Real {
         let proc = self.capture.as_mut()?;
         match proc.child.try_wait() {
             Ok(Some(status)) => {
-                let tail = tail_of(&proc.log, 3);
-                Some(format!("airodump-ng capture exited ({status}){}{tail}", if tail.is_empty() { "" } else { ": " }))
+                Some(format!(
+                    "airodump-ng capture exited ({status}) on {}: {} [ran: {}]",
+                    proc.iface,
+                    why_it_died(proc),
+                    proc.cmdline
+                ))
             }
             _ => None,
         }
@@ -258,11 +334,13 @@ impl Real {
             .arg(bssid)
             .arg("-c")
             .arg(channel.to_string());
+        let err = folder.join("airodump.err");
         let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
+        let handle2 = fs::File::create(&err).map_err(|e| e.to_string())?;
         cmd.stdout(Stdio::from(handle)).stderr(Stdio::from(handle2)).stdin(Stdio::null());
+        let cmdline = show_cmd("airodump-ng", &cmd);
         let child = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
-        self.capture = Some(ScanProc { child, prefix, log });
+        self.capture = Some(ScanProc { child, prefix, log, err, iface: iface.to_string(), cmdline });
         self.handshakes = 0;
         self.packets = 0;
         self.last_check = None;
@@ -1312,5 +1390,59 @@ mod bounded_tests {
         let err = wait_bounded(&mut child, 1).unwrap_err();
         assert!(err.contains("timed out after 1s"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10), "the kill did not happen promptly");
+    }
+}
+
+#[cfg(test)]
+mod death_note_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write(name: &str, body: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("shabaka-{}-{name}", std::process::id()));
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        path
+    }
+
+    #[test]
+    fn terminal_escapes_never_reach_the_screen() {
+        let s = "\u{1b}[31mioctl(SIOCSIWMODE) failed\u{1b}[0m";
+        assert_eq!(strip_ansi(s), "ioctl(SIOCSIWMODE) failed");
+    }
+
+    #[test]
+    fn the_real_stderr_line_is_the_one_reported() {
+        let err = write("err1", "\u{1b}[1msomething else\u{1b}[0m\nioctl(SIOCSIWMODE) failed! (Operation not permitted)\n");
+        let log = write("log1", "");
+        let note = death_note(&err, &log);
+        assert!(note.contains("ioctl(SIOCSIWMODE) failed"), "{note}");
+        assert!(!note.contains('\u{1b}'), "escape sequences must not survive: {note}");
+    }
+
+    #[test]
+    fn a_tool_that_only_used_stdout_still_gets_its_line_shown() {
+        let err = write("err2", "");
+        let log = write("log2", "\r\nFailed to set the interface up\r\n");
+        assert_eq!(death_note(&err, &log), "Failed to set the interface up");
+    }
+
+    #[test]
+    fn a_silent_failure_says_it_was_silent_rather_than_nothing() {
+        let err = write("err3", "   \n\r\n");
+        let log = write("log3", "");
+        let note = death_note(&err, &log);
+        assert!(note.contains("wrote nothing"), "{note}");
+        assert!(!note.trim().is_empty());
+    }
+
+    #[test]
+    fn a_long_line_is_capped_so_the_footer_still_fits() {
+        let long = "x".repeat(500);
+        let err = write("err4", &long);
+        let log = write("log4", "");
+        let note = death_note(&err, &log);
+        assert!(note.chars().count() <= 220, "{} chars", note.chars().count());
+        assert!(note.ends_with("..."), "{note}");
     }
 }

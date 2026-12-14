@@ -629,6 +629,12 @@ impl App {
                 return;
             }
         };
+        if !self.simulated() && self.mon.is_none() {
+            let plain = format!("{iface} is not in monitor mode, so the scan did not start: press m to put it there, then scan");
+            self.log("scan", plain.clone(), false);
+            self.message = Some(plain);
+            return;
+        }
         let dir = self.session.dir.clone();
         match self.engine.start_scan(&iface, None, &dir) {
             Ok(()) => {
@@ -1928,12 +1934,26 @@ impl App {
 
     // ---- periodic work -------------------------------------------------
 
+    /// A failure from an external tool plus, when one is running, the process
+    /// that usually caused it and the command that fixes it.
+    fn with_manager_hint(&self, why: String) -> String {
+        let managers = crate::probe::managers();
+        if managers.is_empty() {
+            return why;
+        }
+        format!(
+            "{why} - {} is running and may be holding the adapter: sudo airmon-ng check kill, then m and try again",
+            managers.join(", ")
+        )
+    }
+
     pub fn tick(&mut self) {
         self.ticks += 1;
         self.auto_step();
 
         if self.scanning {
             if let Some(why) = self.engine.scan_exit() {
+                let why = self.with_manager_hint(why);
                 self.log("scan", format!("failed: {why}"), false);
                 self.message = Some(why);
                 self.scanning = false;
@@ -1941,6 +1961,7 @@ impl App {
         }
         if self.capturing {
             if let Some(why) = self.engine.capture_exit() {
+                let why = self.with_manager_hint(why);
                 self.log("capture", format!("failed: {why}"), false);
                 self.message = Some(why);
                 self.capturing = false;
