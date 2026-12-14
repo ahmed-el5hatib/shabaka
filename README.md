@@ -686,6 +686,13 @@ with a test each.
 - The cards table is read from published sources, not from cards this project has run. No row
   has been tested here, which is why none of them says "supported".
 
+- 0.3.6 was found by reading the code, not by watching a card. The PMKID leg had been reading the
+  previous run's capture file, so a second run in one session reported the first run's result; it
+  now reads its own file per run. Nothing here has re-confirmed PMKID on real hardware since that
+  change, and the same goes for the four other fixes in that release (the monitor-interface check,
+  the radio handover before the PMKID and wash legs, reaver's own budget, and the channel wash
+  reports). They are covered by tests against stubs; they have not been seen working on a radio.
+
 Everything wireless. No wireless adapter, no aircrack-ng suite and no capabilities existed
 in the environment this was built in, so these commands have never executed against a card:
 
