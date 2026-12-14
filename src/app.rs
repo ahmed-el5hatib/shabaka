@@ -570,6 +570,14 @@ impl App {
         }
     }
 
+    /// Whether the app may move the card's channel itself. A running capture
+    /// holds the channel: airodump-ng was started with -c, and `iw dev set
+    /// channel` under it fights the lock the capture depends on, so the app does
+    /// not claim to set it and does not try.
+    fn may_set_channel(&self) -> bool {
+        !self.capturing
+    }
+
     fn monitor_for(&mut self, step: &str, action: &str) -> Option<String> {
         if self.simulated() {
             return self.mon.clone().or_else(|| self.iface.clone());
@@ -1139,8 +1147,20 @@ impl App {
             return;
         };
         // aireplay-ng exits 1 without sending when the card is not on the
-        // target channel, so set it first and say whether that worked.
-        if !self.simulated() {
+        // target channel, so set it first and say whether that worked. Not while
+        // a capture is running: airodump-ng holds the channel, and moving it
+        // under the capture breaks the lock that keeps the capture on the target.
+        if self.capturing && !self.simulated() {
+            self.log(
+                "deauth",
+                format!(
+                    "the capture holds {iface} on channel {}: the deauth goes out on that channel",
+                    target.channel
+                ),
+                true,
+            );
+        }
+        if !self.simulated() && self.may_set_channel() {
             match std::process::Command::new("iw")
                 .args(["dev", &iface, "set", "channel", &target.channel.to_string()])
                 .output()
@@ -3022,8 +3042,9 @@ impl App {
                     self.run.mark_deauth_done();
                     // put the card back on the channel the run needs, and say
                     // so: a card left on another channel is what made the
-                    // capture record nothing
-                    if !self.simulated() {
+                    // capture record nothing. Not while the capture is running:
+                    // it holds the channel itself.
+                    if !self.simulated() && self.may_set_channel() {
                         if let (Some(iface), Some(target)) = (
                             self.mon.clone().or_else(|| self.iface.clone()),
                             self.target.clone(),
@@ -4254,5 +4275,29 @@ mod monitor_guard_tests {
         app.run_wps();
         assert!(app.wps_job.is_none(), "wash was started on a managed interface");
         assert!(says_monitor(&app), "the reason did not name monitor mode: {:?}", app.message);
+    }
+}
+
+#[cfg(test)]
+mod channel_claim_tests {
+    use super::*;
+    use crate::engine::Engine;
+
+    fn app_with_a_real_engine() -> App {
+        let probe = crate::probe::Probe::run();
+        let session = crate::session::Session::new("test").unwrap();
+        App::new(probe, session, Engine::new(false))
+    }
+
+    #[test]
+    fn the_app_does_not_move_the_channel_of_a_running_capture() {
+        let mut app = app_with_a_real_engine();
+        app.capturing = true;
+        assert!(
+            !app.may_set_channel(),
+            "the app would move the channel out from under a running capture"
+        );
+        app.capturing = false;
+        assert!(app.may_set_channel(), "with no capture running the channel is the app's to set");
     }
 }
