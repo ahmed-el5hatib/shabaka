@@ -16,6 +16,7 @@ mod model;
 mod parse;
 mod plan;
 mod portal;
+mod safety;
 mod session;
 mod tools;
 mod wordlist;
@@ -33,6 +34,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 fn main() -> io::Result<()> {
+    safety::install_panic_hook();
+    let _ = safety::install_signals();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let probe = probe::Probe::run();
 
@@ -55,7 +58,29 @@ fn main() -> io::Result<()> {
         println!("  --sim     walk the whole flow with no radio, every step marked simulated");
         println!("  --probe   print the environment report as plain text and exit");
         println!("  --audit   scan the LAN, diff against the stored baseline, write a report and exit");
+        println!("  --selftest-panic    internal: monitor mode on, then a deliberate panic, to prove the restore");
+        println!("  --selftest-signal   internal: monitor mode on, then wait for SIGTERM");
         println!("  --version print the version and exit");
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--selftest-panic" || a == "--selftest-signal") {
+        // Both of these exist so the restore path can be tested by killing the
+        // process, which is the only way to know the panic hook and the signal
+        // handler really run.
+        let engine = engine::Engine::new(true);
+        let session = session::Session::new("simulated")?;
+        let mut app = app::App::new(probe, session, engine);
+        app.iface = Some("wlan0".to_string());
+        app.enable_monitor();
+        if args.iter().any(|a| a == "--selftest-panic") {
+            panic!("selftest: a deliberate panic with monitor mode on");
+        }
+        while !safety::terminate_requested() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        app.shutdown();
+        println!("selftest: shutdown ran after the signal");
         return Ok(());
     }
 
@@ -139,7 +164,7 @@ fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>, app: &mut app::
         }
         app.tick();
 
-        if app.should_quit {
+        if app.should_quit || safety::terminate_requested() {
             return Ok(());
         }
     }

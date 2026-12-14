@@ -464,7 +464,6 @@ mod tests {
             cipher: if privacy.is_empty() { String::new() } else { "CCMP".into() },
             auth: auth.into(),
             signal: -50,
-            beacons: 1,
             clients: 0,
             pmf: Pmf::Unknown,
             rsn,

@@ -5,58 +5,32 @@ use std::process::Command;
 
 use crate::probe::which;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Group {
-    Suite,
-    Hcx,
-    Wps,
-    Framework,
-    Crack,
-    Net,
-    Eap,
-}
-
-impl Group {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Group::Suite => "aircrack-ng suite",
-            Group::Hcx => "hcxdumptool / hcxtools",
-            Group::Wps => "WPS",
-            Group::Framework => "frameworks",
-            Group::Crack => "cracking",
-            Group::Net => "system",
-            Group::Eap => "802.1X",
-        }
-    }
-}
-
 pub struct ToolSpec {
     pub bin: &'static str,
     pub pkg: &'static str,
-    pub group: Group,
     pub what: &'static str,
 }
 
 pub const TOOLS: &[ToolSpec] = &[
-    ToolSpec { bin: "airmon-ng", pkg: "aircrack-ng", group: Group::Suite, what: "monitor mode on and off" },
-    ToolSpec { bin: "airodump-ng", pkg: "aircrack-ng", group: Group::Suite, what: "scan and capture" },
-    ToolSpec { bin: "aireplay-ng", pkg: "aircrack-ng", group: Group::Suite, what: "deauth, injection test" },
-    ToolSpec { bin: "aircrack-ng", pkg: "aircrack-ng", group: Group::Suite, what: "wordlist run" },
-    ToolSpec { bin: "hcxdumptool", pkg: "hcxdumptool", group: Group::Hcx, what: "PMKID capture, no client needed" },
-    ToolSpec { bin: "hcxpcapngtool", pkg: "hcxtools", group: Group::Hcx, what: "hashcat 22000 export" },
-    ToolSpec { bin: "wash", pkg: "reaver", group: Group::Wps, what: "WPS check" },
-    ToolSpec { bin: "reaver", pkg: "reaver", group: Group::Wps, what: "WPS run" },
-    ToolSpec { bin: "bully", pkg: "bully", group: Group::Wps, what: "WPS run, alternative" },
-    ToolSpec { bin: "hostapd-wpe", pkg: "hostapd-wpe", group: Group::Eap, what: "enterprise twin with a rogue RADIUS" },
-    ToolSpec { bin: "asleap", pkg: "asleap", group: Group::Eap, what: "mschapv2 offline crack" },
-    ToolSpec { bin: "wifite", pkg: "wifite", group: Group::Framework, what: "automated suite" },
-    ToolSpec { bin: "bettercap", pkg: "bettercap", group: Group::Framework, what: "framework" },
-    ToolSpec { bin: "mdk4", pkg: "mdk4", group: Group::Framework, what: "frame injection tests" },
-    ToolSpec { bin: "kismet", pkg: "kismet", group: Group::Framework, what: "passive survey" },
-    ToolSpec { bin: "hashcat", pkg: "hashcat", group: Group::Crack, what: "GPU cracking" },
-    ToolSpec { bin: "nmcli", pkg: "network-manager", group: Group::Net, what: "release the adapter from NetworkManager" },
-    ToolSpec { bin: "iw", pkg: "iw", group: Group::Net, what: "capability check" },
-    ToolSpec { bin: "rfkill", pkg: "rfkill", group: Group::Net, what: "unblock the radio" },
+    ToolSpec { bin: "airmon-ng", pkg: "aircrack-ng", what: "monitor mode on and off" },
+    ToolSpec { bin: "airodump-ng", pkg: "aircrack-ng", what: "scan and capture" },
+    ToolSpec { bin: "aireplay-ng", pkg: "aircrack-ng", what: "deauth, injection test" },
+    ToolSpec { bin: "aircrack-ng", pkg: "aircrack-ng", what: "wordlist run" },
+    ToolSpec { bin: "hcxdumptool", pkg: "hcxdumptool", what: "PMKID capture, no client needed" },
+    ToolSpec { bin: "hcxpcapngtool", pkg: "hcxtools", what: "hashcat 22000 export" },
+    ToolSpec { bin: "wash", pkg: "reaver", what: "WPS check" },
+    ToolSpec { bin: "reaver", pkg: "reaver", what: "WPS run" },
+    ToolSpec { bin: "bully", pkg: "bully", what: "WPS run, alternative" },
+    ToolSpec { bin: "hostapd-wpe", pkg: "hostapd-wpe", what: "enterprise twin with a rogue RADIUS" },
+    ToolSpec { bin: "asleap", pkg: "asleap", what: "mschapv2 offline crack" },
+    ToolSpec { bin: "wifite", pkg: "wifite", what: "automated suite" },
+    ToolSpec { bin: "bettercap", pkg: "bettercap", what: "framework" },
+    ToolSpec { bin: "mdk4", pkg: "mdk4", what: "frame injection tests" },
+    ToolSpec { bin: "kismet", pkg: "kismet", what: "passive survey" },
+    ToolSpec { bin: "hashcat", pkg: "hashcat", what: "GPU cracking" },
+    ToolSpec { bin: "nmcli", pkg: "network-manager", what: "release the adapter from NetworkManager" },
+    ToolSpec { bin: "iw", pkg: "iw", what: "capability check" },
+    ToolSpec { bin: "rfkill", pkg: "rfkill", what: "unblock the radio" },
 ];
 
 pub struct ToolStatus {

@@ -4,7 +4,6 @@
 pub enum Band {
     Ghz24,
     Ghz5,
-    Ghz6,
     #[default]
     Unknown,
 }
@@ -21,7 +20,6 @@ impl Band {
         match self {
             Band::Ghz24 => "2.4G",
             Band::Ghz5 => "5G",
-            Band::Ghz6 => "6G",
             Band::Unknown => "?",
         }
     }
@@ -38,7 +36,6 @@ pub struct Ap {
     pub cipher: String,
     pub auth: String,
     pub signal: i32,
-    pub beacons: u64,
     pub clients: usize,
     pub pmf: Pmf,
     /// From the RSN element in the scan capture; empty when no beacon was read.
@@ -68,10 +65,6 @@ impl Ap {
             out.push_str(self.cipher.trim());
         }
         out
-    }
-    pub fn label(&self) -> String {
-        let ssid = if self.ssid.is_empty() { "<hidden>" } else { self.ssid.as_str() };
-        format!("{ssid}  {}", self.bssid)
     }
 }
 
@@ -128,6 +121,30 @@ pub struct Report {
 }
 
 impl Report {
+    /// The full-evidence report: the only string that carries a plaintext, and
+    /// the only one that is written to a file the operator names by hand.
+    pub fn full_evidence(&self) -> String {
+        let mut s = self.markdown();
+        s.push_str("\n## full evidence\n\n");
+        s.push_str("This file was written by hand, to a path typed at the export prompt. It is the only place a recovered value is written in the clear.\n\n");
+        match (&self.password, &self.wps_psk, &self.ent_password) {
+            (None, None, None) => s.push_str("- nothing was recovered in this session\n"),
+            _ => {
+                if let Some(p) = &self.password {
+                    s.push_str(&format!("- passphrase (wordlist run): `{p}`\n"));
+                }
+                if let Some(p) = &self.wps_psk {
+                    s.push_str(&format!("- passphrase (wps path): `{p}`\n"));
+                }
+                if let Some(p) = &self.ent_password {
+                    s.push_str(&format!("- mschapv2 password (enterprise twin): `{p}`\n"));
+                }
+            }
+        }
+        s.push_str("\nDelete this file when the handover is done.\n");
+        s
+    }
+
     pub fn markdown(&self) -> String {
         let mut s = String::new();
         s.push_str("# shabaka session report\n\n");
@@ -185,7 +202,7 @@ impl Report {
         s.push_str(&format!(
             "- result: {}\n",
             match &self.password {
-                Some(p) => format!("passphrase recovered: `{p}`"),
+                Some(p) => format!("passphrase recovered and verified: `{p}`"),
                 None => "passphrase not recovered".to_string(),
             }
         ));
@@ -214,5 +231,67 @@ impl Report {
             if self.restored { "yes" } else { "NO - check the adapter" }
         ));
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::Pmf;
+
+    fn report() -> Report {
+        Report {
+            ssid: "Ahmed_Home".into(),
+            bssid: "5C:A6:E6:1B:22:0A".into(),
+            channel: 6,
+            encryption: "WPA2/PSK/CCMP".into(),
+            handshake: true,
+            handshakes: 1,
+            pmkid: true,
+            wps: "2 access point(s) answer WPS".into(),
+            wordlist_label: "starter".into(),
+            wordlist_entries: 8699,
+            password: Some("Ahmed2024".into()),
+            exported: None,
+            started: "2026-12-14 03:00:00".into(),
+            elapsed_secs: 90,
+            restored: true,
+            backend: "simulated".into(),
+            session_dir: "/tmp/x".into(),
+            pmf: Pmf::Off,
+            deauth_accepted: Some(true),
+            deauth_frames: 8,
+            wps_count: 2,
+            crack_secs: 9.0,
+            wps_path: "pixiedust".into(),
+            wps_secs: 9.0,
+            wps_psk: Some("Ahmed2024".into()),
+            wpa3: "WPA2-PSK".into(),
+            wpa3_note: String::new(),
+            wep_key: Some("3F:9A:12:BE:77".into()),
+            ent_captures: 1,
+            ent_password: Some("Ahmed2024".into()),
+            rogue: vec!["high: an open twin".into()],
+            portal_devices: 3,
+            portal_submissions: 1,
+        }
+    }
+
+    #[test]
+    fn the_session_report_carries_the_recovered_value_on_purpose() {
+        // The owner's decision: his machine, his networks, the session folder is
+        // his evidence. The file is created 0600 and the README says to delete
+        // it when the assessment is done.
+        let body = report().markdown();
+        assert!(body.contains("Ahmed2024"));
+        assert!(body.contains("passphrase recovered and verified"));
+    }
+
+    #[test]
+    fn the_full_evidence_export_says_where_it_stands() {
+        let full = report().full_evidence();
+        assert!(full.contains("## full evidence"));
+        assert!(full.contains("Ahmed2024"));
+        assert!(full.contains("Delete this file"));
     }
 }

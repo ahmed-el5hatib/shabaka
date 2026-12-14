@@ -34,7 +34,6 @@ pub fn parse_airodump_csv(text: &str) -> (Vec<Ap>, Vec<Client>) {
                     cipher: fields[6].to_string(),
                     auth: fields[7].to_string(),
                     signal: fields[8].parse().unwrap_or(0),
-                    beacons: fields[9].parse().unwrap_or(0),
                     ssid: fields[13].to_string(),
                     clients: 0,
                     pmf: crate::capture::Pmf::Unknown,
@@ -138,24 +137,6 @@ pub fn parse_aircrack_found(text: &str) -> Option<String> {
     None
 }
 
-/// "   1234/ 8699 keys tested (2000.00 k/s)" -> (1234, 8699)
-pub fn parse_aircrack_progress(text: &str) -> Option<(u64, u64)> {
-    let mut last = None;
-    for (idx, _) in text.match_indices("keys tested") {
-        let head = &text[..idx];
-        let start = head.rfind('\n').map(|p| p + 1).unwrap_or(0);
-        let segment = &head[start..];
-        if let Some(slash) = segment.find('/') {
-            let a: String = segment[..slash].chars().filter(|c| c.is_ascii_digit()).collect();
-            let b: String = segment[slash + 1..].chars().filter(|c| c.is_ascii_digit()).collect();
-            if let (Ok(x), Ok(y)) = (a.parse::<u64>(), b.parse::<u64>()) {
-                last = Some((x, y));
-            }
-        }
-    }
-    last
-}
-
 /// aireplay-ng prints one "Sending ... DeAuth" line per frame.
 pub fn parse_aireplay_sent(text: &str) -> u32 {
     text.lines().filter(|l| l.contains("Sending") && l.contains("DeAuth")).count() as u32
@@ -246,6 +227,16 @@ pub fn parse_ivs(csv: &str) -> u64 {
     total
 }
 
+/// hashcat 22000 lines: `WPA*01*` is a PMKID, `WPA*02*` is a handshake. The
+/// count is what the PMKID screen reports, because the tool's exit status is
+/// not evidence that a hash came out.
+pub fn parse_pmkid_file(text: &str) -> u32 {
+    text.lines()
+        .map(|line| line.trim())
+        .filter(|line| line.starts_with("WPA*01*") && line.split('*').count() >= 6)
+        .count() as u32
+}
+
 /// hcxpcapngtool: "PMKID(s) written to /x.22000: 1"
 pub fn parse_hcx(text: &str) -> (u32, u32) {
     let mut pmkid = 0;
@@ -261,27 +252,6 @@ pub fn parse_hcx(text: &str) -> (u32, u32) {
         }
     }
     (pmkid, eapol)
-}
-
-/// "Supported interface modes:" block from `iw phy <phy> info`.
-pub fn parse_iw_modes(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_section = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("Supported interface modes") {
-            in_section = true;
-            continue;
-        }
-        if in_section {
-            if let Some(rest) = t.strip_prefix('*') {
-                out.push(rest.trim().to_string());
-            } else if !t.is_empty() {
-                break;
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -331,7 +301,6 @@ F0:18:98:11:22:44, 2026-12-14 02:01:00, 2026-12-14 02:05:00, -60,       12, 5C:A
         let text = "\r    1234/ 8699 keys tested (2000.00 k/s)\n\
                     \r    8699/ 8699 keys tested (2010.00 k/s)\n\n\
                           KEY FOUND! [ Ahmed2024 ]\n";
-        assert_eq!(parse_aircrack_progress(text), Some((8699, 8699)));
         assert_eq!(parse_aircrack_found(text).as_deref(), Some("Ahmed2024"));
     }
 
@@ -365,6 +334,17 @@ F0:18:98:11:22:44, 2026-12-14 02:01:00, 2026-12-14 02:05:00, -60,       12, 5C:A
 #[cfg(test)]
 mod attack_tests {
     use super::*;
+
+    #[test]
+    fn counts_verified_pmkid_lines_and_ignores_anything_else() {
+        let good = "WPA*01*4b8f2d1e2c3b4a5968778695a4b3c2d1*001122334455*5ca6e61b220a*41686d65645f486f6d65***\n";
+        assert_eq!(parse_pmkid_file(good), 1);
+        let two = format!("{good}{good}");
+        assert_eq!(parse_pmkid_file(&two), 2);
+        assert_eq!(parse_pmkid_file(""), 0);
+        assert_eq!(parse_pmkid_file("hcxpcapngtool: nothing here\n"), 0);
+        assert_eq!(parse_pmkid_file("WPA*01*short*"), 0);
+    }
 
     #[test]
     fn reads_the_wps_pin_and_passphrase_out_of_reaver() {

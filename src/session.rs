@@ -3,6 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -31,8 +32,13 @@ impl Session {
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
         let dir = PathBuf::from(home).join(".local/share/shabaka/sessions").join(&stamp);
-        fs::create_dir_all(dir.join("captures"))?;
-        fs::create_dir_all(dir.join("wordlists"))?;
+        // A session folder holds recovered credentials in the clear, by the
+        // owner's decision. It is created 0700 and every file in it 0600, so it
+        // is his to read and nobody else's, and the README says to delete it
+        // when the assessment is done.
+        private_dir(&dir)?;
+        private_dir(&dir.join("captures"))?;
+        private_dir(&dir.join("wordlists"))?;
         let mut session = Session {
             dir,
             started: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -54,7 +60,12 @@ impl Session {
             backend: self.backend.clone(),
         };
         let path = self.dir.join("session.jsonl");
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+        {
             let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
         }
         self.entries.push(entry);
@@ -91,6 +102,40 @@ impl Session {
             fs::create_dir_all(parent)?;
         }
         fs::write(&path, body)?;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         Ok(path)
+    }
+}
+
+fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_folder_and_every_file_in_it_are_private() {
+        let home = std::env::temp_dir().join(format!("shabaka-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let old = std::env::var("HOME").ok();
+        std::env::set_var("HOME", &home);
+
+        let mut session = Session::new("test").unwrap();
+        session.log("test", "one line", true);
+        let written = session.write_text("report.md", "# report\n").unwrap();
+
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&session.dir), 0o700, "the session folder is not 0700");
+        assert_eq!(mode(&session.log_path()), 0o600, "session.jsonl is not 0600");
+        assert_eq!(mode(&written), 0o600, "a written file is not 0600");
+
+        if let Some(old) = old {
+            std::env::set_var("HOME", old);
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 }

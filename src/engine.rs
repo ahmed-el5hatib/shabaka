@@ -67,10 +67,6 @@ impl Job {
         }
     }
 
-    pub fn running(&self) -> bool {
-        self.result.is_none()
-    }
-
     pub fn text(&self) -> String {
         self.lines.join("\n")
     }
@@ -317,17 +313,34 @@ impl Real {
             if !dump.exists() {
                 return Err("hcxdumptool wrote nothing".to_string());
             }
-            let mut conv = Command::new("hcxpcapngtool");
-            conv.arg("-o").arg(&hash).arg(&dump);
-            let mut child = stream(&mut conv, &tx)?;
-            let _ = child.wait();
-            let text = fs::read_to_string(&hash).unwrap_or_default();
-            let lines = text.lines().count();
-            if lines > 0 {
-                Ok(format!("PMKID written to {}", hash.display()))
-            } else {
-                Err("no PMKID in 60 s".to_string())
+            let conv = Command::new("hcxpcapngtool").arg("-o").arg(&hash).arg(&dump).output();
+            let out = match conv {
+                Ok(out) => out,
+                Err(e) => return Err(format!("could not run hcxpcapngtool: {e}")),
+            };
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            for line in text.lines().take(40) {
+                let _ = tx.send(JobEvent::Line(line.to_string()));
             }
+            // The tool's own count, and then the file itself: the exit status
+            // says nothing about whether a usable hash came out.
+            let (reported, _eapol) = parse::parse_hcx(&text);
+            let body = fs::read_to_string(&hash).unwrap_or_default();
+            let verified = parse::parse_pmkid_file(&body);
+            if verified == 0 {
+                return Err(format!(
+                    "no PMKID in {}: hcxpcapngtool reported {reported}, the file has no usable hash line",
+                    hash.display()
+                ));
+            }
+            Ok(format!(
+                "PMKID verified in the file: {verified} hash line(s) in {} (hcxpcapngtool reported {reported})",
+                hash.display()
+            ))
         })
     }
 
@@ -396,7 +409,6 @@ impl Sim {
             cipher: cipher.to_string(),
             auth: auth.to_string(),
             signal,
-            beacons: 0,
             clients,
             pmf: Pmf::Unknown,
             rsn: crate::capture::Rsn::default(),
@@ -529,7 +541,7 @@ impl Sim {
                 let _ = tx.send(JobEvent::Line(step.to_string()));
                 thread::sleep(Duration::from_millis(900));
             }
-            Ok("PMKID captured (simulated, nothing written)".to_string())
+            Ok("PMKID verified in the file: 1 hash line(s) (simulated, nothing written)".to_string())
         })
     }
 

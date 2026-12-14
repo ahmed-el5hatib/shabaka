@@ -86,7 +86,8 @@ Flags:
 --help     usage
 ```
 
-Tests: `cargo test --release` (51 tests: airodump CSV, aircrack output, wash, reaver, iw
+Tests: `cargo test --release` (61 unit tests and 2 process tests, the two process tests
+kill a real process to prove the panic hook and the SIGTERM path restore the adapter: airodump CSV, aircrack output, wash, reaver, iw
 parsers, pcap reader, PMF and RSN readers, four-way handshake classification, capture strategy
 decisions, WPS path order, WPA3 posture, WEP IV counting, hostapd-wpe config rewrite and log
 parsing, portal page and hit tally, rogue access point detection, wordlist builder, baseline
@@ -342,7 +343,9 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
 
 ## Two rules that do not move
 
-1. **The adapter always comes back to managed mode.** On exit, on Ctrl+C, on a panic. The
+1. **The adapter always comes back to managed mode.** On exit, on Ctrl+C, on SIGTERM and
+   SIGHUP, and on a panic: the panic hook and the signal handler both run the same restore
+   plan, which stops the monitor interface and hands the card back to NetworkManager. The
    report says whether the restore ran. Every long-running child the tool starts (airodump,
    the enterprise twin, the lookalike network, the portal server) is killed on the way out, so
    nothing of shabaka's is left holding the card. A pulled adapter or a SIGKILL cannot be
@@ -352,6 +355,19 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
    or changes a device on the network. Deauth runs only on a network picked from the
    scanned list, at one client, with a stated frame count. The portal page records that a
    submission happened and never reads the value.
+
+## Recovered credentials, and where they are written
+
+A session folder holds what the run proved, and that includes a recovered passphrase when one
+was found, in the clear. That is deliberate: it is the evidence, on your machine, about your
+network. It is also why the folder is created `0700` and every file in it `0600`, with no
+option to widen that, and why the report says to delete the folder when the assessment is
+done.
+
+The one thing that asks first is the exported report. `x` on the Report screen asks for a file
+name, and only after that name is typed does it write a full-evidence copy that carries the
+plaintext. Nothing else writes a credential anywhere: no log outside the session, no debug
+output, no telemetry.
 
 ## Where things live
 
@@ -369,6 +385,9 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
 
 The portal hit list lives in the report and in the session log as time, device and event. The
 submitted value is not written anywhere, because it is never read.
+
+The session folder is `0700` and its files are `0600`. Delete the folder when the handover is
+done: it holds a recovered credential in the clear when one was recovered.
 
 ## Scheduled audit
 
@@ -404,6 +423,13 @@ not configure.
 What has run for real: `--probe`, `--audit` (it scanned a real LAN and stored a baseline), the
 tool detection, the portal HTTP server against a real client, and every screen and key path,
 driven with real key presses in a real terminal under a virtual display.
+
+Three things this pass added are proven only in simulation: the panic hook and the SIGTERM
+handler run the same restore plan, but against the simulated engine, so what has run for real
+is the plan, the logging and the process death, not `airmon-ng` itself. PMKID is now verified
+from the hash file rather than from the tool's exit status, and that reader has only seen
+hand-written 22000 lines. The CI workflow has not run yet: it goes green or red on the first
+push that carries it.
 
 The first real run is therefore testing, in this order: does airmon-ng name the monitor
 interface the way the parser expects; does airodump write its CSV where we read it; does

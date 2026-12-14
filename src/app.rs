@@ -10,6 +10,7 @@ use crate::attacks::{Rogue, Wpa3Mode, WpsAttempt, WpsMode};
 use crate::engine::{Engine, Job};
 use crate::capture::{Pmf, Verify};
 use crate::enterprise::{self, Capture};
+use crate::safety;
 use crate::audit;
 use crate::baseline;
 use crate::devices::{self, Device};
@@ -256,6 +257,7 @@ pub struct App {
     pub deauth_note: Option<String>,
     pub pmkid_job: Option<Job>,
     pub pmkid_note: Option<String>,
+    pub pmkid_verified: bool,
     pub wps_job: Option<Job>,
     pub wps_rows: Vec<WpsRow>,
     pub wps_sel: usize,
@@ -306,6 +308,9 @@ pub struct App {
     pub coverage: Vec<(String, String, Vec<i32>)>,
     pub report_text: String,
     pub report_scroll: usize,
+    pub export_input: Option<Input>,
+    pub full_note: Option<String>,
+    pub export_path: Option<PathBuf>,
     pub report_path: Option<PathBuf>,
     pub run: CaptureRun,
     pub restored: bool,
@@ -352,6 +357,7 @@ impl App {
             deauth_note: None,
             pmkid_job: None,
             pmkid_note: None,
+            pmkid_verified: false,
             wps_job: None,
             wps_rows: Vec::new(),
             wps_sel: 0,
@@ -402,6 +408,9 @@ impl App {
             coverage: Vec::new(),
             report_text: String::new(),
             report_scroll: 0,
+            export_input: None,
+            full_note: None,
+            export_path: None,
             report_path: None,
             run: CaptureRun::new(),
             restored: false,
@@ -446,29 +455,6 @@ impl App {
         idx as usize
     }
 
-    /// True when a step that needs the radio can run.
-    pub fn radio_ready(&self) -> bool {
-        self.simulated() || (!self.probe.adapters.is_empty() && self.probe.suite_present())
-    }
-
-    pub fn blocker(&self) -> Option<String> {
-        if self.simulated() {
-            return None;
-        }
-        if self.probe.adapters.is_empty() {
-            return Some("no wireless adapter on this machine".to_string());
-        }
-        if !self.probe.suite_present() {
-            return Some("the aircrack-ng suite is not installed (see Tools)".to_string());
-        }
-        if self.iface.is_none() {
-            return Some("pick an adapter first".to_string());
-        }
-        if self.mon.is_none() {
-            return Some("turn monitor mode on first".to_string());
-        }
-        None
-    }
 
     fn log(&mut self, step: &str, detail: impl Into<String>, ok: bool) {
         self.session.log(step, detail, ok);
@@ -531,6 +517,13 @@ impl App {
             self.mon = Some(mon.clone());
             self.log("monitor", format!("(simulated) monitor interface {mon}"), true);
         }
+        safety::arm(safety::Restore {
+            mon: self.mon.clone(),
+            iface: self.iface.clone(),
+            nm_released: self.nm_released,
+            simulated: self.simulated(),
+            log: Some(self.session.log_path()),
+        });
     }
 
     pub fn disable_monitor(&mut self) {
@@ -556,6 +549,7 @@ impl App {
         }
         self.mon = None;
         self.restored = true;
+        safety::disarm();
     }
 
     pub fn start_scan(&mut self) {
@@ -1280,16 +1274,16 @@ impl App {
         self.crack_note = Some(note);
     }
 
-    pub fn write_report(&mut self) {
+    pub fn build_report(&self) -> Report {
         let target = self.target.clone().unwrap_or_default();
-        let report = Report {
+        Report {
             ssid: target.ssid.clone(),
             bssid: target.bssid.clone(),
             channel: target.channel,
             encryption: target.encryption(),
             handshake: self.handshakes > 0,
             handshakes: self.handshakes,
-            pmkid: self.pmkid_note.as_deref().map(|n| n.contains("captured")).unwrap_or(false),
+            pmkid: self.pmkid_verified,
             wps: if self.wps_rows.is_empty() {
                 String::new()
             } else {
@@ -1334,7 +1328,11 @@ impl App {
                 .collect(),
             portal_devices: crate::portal::tally(&self.portal_hits).0,
             portal_submissions: crate::portal::tally(&self.portal_hits).1,
-        };
+        }
+    }
+
+    pub fn write_report(&mut self) {
+        let report = self.build_report();
         let body = report.markdown();
         match self.session.write_text("report.md", &body) {
             Ok(path) => {
@@ -1343,6 +1341,46 @@ impl App {
                 self.report_text = body;
             }
             Err(e) => self.message = Some(e.to_string()),
+        }
+    }
+
+    /// The full-evidence export is the only place the plaintext is written.
+    /// It needs a file name typed by hand, and that typed name is the
+    /// confirmation: nothing is written without it.
+    pub fn write_full_export(&mut self) {
+        let typed = match self.export_input.take() {
+            Some(input) => input.buf.trim().to_string(),
+            None => String::new(),
+        };
+        if typed.is_empty() {
+            self.full_note = Some("no file name typed: nothing was written".to_string());
+            return;
+        }
+        let target = if let Some(rest) = typed.strip_prefix("~/") {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            PathBuf::from(home).join(rest)
+        } else {
+            PathBuf::from(&typed)
+        };
+        let report = self.build_report();
+        let body = report.full_evidence();
+        match write_private(&target, &body) {
+            Ok(()) => {
+                self.log(
+                    "export",
+                    format!("full evidence report written to {}", target.display()),
+                    true,
+                );
+                self.export_path = Some(target.clone());
+                self.full_note = Some(format!(
+                    "written: {} (the plaintext is in this file only)",
+                    target.display()
+                ));
+            }
+            Err(e) => {
+                self.log("export", format!("could not write {}: {e}", target.display()), false);
+                self.full_note = Some(format!("could not write {}: {e}", target.display()));
+            }
         }
     }
 
@@ -1471,7 +1509,8 @@ impl App {
                     Err(e) => format!("no PMKID: {e}"),
                 });
                 let note = self.pmkid_note.clone().unwrap_or_default();
-                self.log("pmkid", note.clone(), !note.starts_with("no PMKID"));
+                self.pmkid_verified = note.contains("verified");
+                self.log("pmkid", note.clone(), self.pmkid_verified);
                 self.pmkid_job = None;
             }
         }
@@ -1728,6 +1767,28 @@ impl App {
         }
         // the enterprise twin stays off until the target's name is typed back,
         // so on that screen the keys belong to the field first
+        if self.screen == Screen::Report && self.export_input.is_some() {
+            match code {
+                KeyCode::Enter => self.write_full_export(),
+                KeyCode::Esc => {
+                    self.export_input = None;
+                    self.full_note = Some("export cancelled: nothing was written".to_string());
+                }
+                KeyCode::Backspace => {
+                    if let Some(input) = self.export_input.as_mut() {
+                        input.backspace();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    if let Some(input) = self.export_input.as_mut() {
+                        input.push(c);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if self.screen == Screen::Portal && !self.portal_running && self.portal_armed.is_none() {
             match code {
                 KeyCode::Enter => self.portal_arm(),
@@ -2031,6 +2092,13 @@ impl App {
                 KeyCode::PageDown | KeyCode::Char(' ') => self.report_scroll += 10,
                 KeyCode::PageUp => self.report_scroll = self.report_scroll.saturating_sub(10),
                 KeyCode::Char('g') => self.report_scroll = 0,
+                KeyCode::Char('x') => {
+                    self.export_input = Some(Input::default());
+                    self.full_note = Some(
+                        "type a file name for the full-evidence report, then enter: it will contain the plaintext"
+                            .to_string(),
+                    );
+                }
                 _ => {}
             },
             Screen::Preflight | Screen::Menu => {}
@@ -2065,4 +2133,17 @@ impl App {
             None => 0,
         }
     }
+}
+
+/// 0600 on the exported file: it is the one artefact that carries a plaintext.
+fn write_private(path: &std::path::Path, body: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, body)?;
+    let mut perms = std::fs::metadata(path)?.permissions();
+    perms.set_mode(0o600);
+    std::fs::set_permissions(path, perms)?;
+    Ok(())
 }

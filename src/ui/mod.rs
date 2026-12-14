@@ -1254,6 +1254,22 @@ fn draw_report(frame: &mut Frame, area: Rect, app: &App) {
         if let Some(path) = &app.report_path {
             lines.push(Line::from(Span::styled(format!("written to {}", path.display()), Style::new().fg(ACCENT))));
         }
+        if let Some(input) = &app.export_input {
+            lines.push(Line::from(vec![
+                Span::styled("  full evidence to  ", Style::new().fg(WARN)),
+                Span::styled(input.buf.clone(), Style::new().fg(ACCENT)),
+                Span::styled("   enter writes it, esc cancels", Style::new().fg(DIM)),
+            ]));
+            lines.push(Line::from(Span::styled(
+                "  this file carries the plaintext, so it is written only where you name it",
+                Style::new().fg(DIM),
+            )));
+        } else {
+            lines.push(hint("x export the full-evidence report   ↑↓ scroll   esc back"));
+        }
+        if let Some(note) = &app.full_note {
+            lines.push(Line::from(Span::styled(format!("  {note}"), Style::new().fg(INK))));
+        }
     }
     frame.render_widget(Paragraph::new(lines).block(panel(" report ")).wrap(Wrap { trim: false }), inset(area));
 }
