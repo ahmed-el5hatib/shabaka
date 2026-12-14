@@ -1441,7 +1441,13 @@ impl Real {
         let note = if running {
             format!("{} client(s) answered EAP", captures.len())
         } else {
-            format!("hostapd-wpe is not running ({} exchange(s) in the log)", captures.len())
+            // A twin that died is not a twin that is idle: the reason is in its
+            // own stderr file, and that is what the screen says.
+            format!(
+                "hostapd-wpe stopped ({} exchange(s) in the log): {}",
+                captures.len(),
+                death_note(&proc.err, &proc.log)
+            )
         };
         EntStatus { running, tail, captures, note }
     }
@@ -2278,6 +2284,32 @@ mod log_pair_tests {
             logged.contains("stdout line 199"),
             "the daemon's stdout did not survive: {:?}",
             logged.chars().take(120).collect::<String>()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod enterprise_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_twin_that_died_says_why() {
+        let dir = std::env::temp_dir().join(format!("shabaka-ent-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let log = dir.join("hostapd-wpe.log");
+        let err = dir.join("hostapd-wpe.err");
+        fs::write(&log, "").unwrap();
+        fs::write(&err, "Could not set interface wlan0mon flags (UP): Operation not permitted\n").unwrap();
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let _ = child.wait();
+        let mut engine = Real::new();
+        engine.ent = Some(EntProc { child, log, err });
+        let status = engine.poll_enterprise();
+        assert!(
+            status.note.contains("Operation not permitted"),
+            "the reason the twin died is not in the note: {:?}",
+            status.note
         );
         let _ = fs::remove_dir_all(&dir);
     }
