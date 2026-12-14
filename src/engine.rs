@@ -644,7 +644,7 @@ impl Real {
             clear(&dump);
             clear(&hash);
             let mut dump_cmd = Command::new("hcxdumptool");
-            dump_cmd.args(["-i", &iface, "-w"]).arg(&dump).arg("--enable_status=1");
+            dump_cmd.args(hcxdumptool_args(&iface, &dump));
             let mut child = stream(&mut dump_cmd, &tx)?;
             // hcxdumptool collects until it is stopped: the window closing is
             // the end of the capture, and the file is what it collected
@@ -752,13 +752,13 @@ impl Real {
         Job::spawn(move |tx| {
             let mut cmd = Command::new("hcxpcapngtool");
             cmd.arg("-o").arg(&out).arg(&cap);
+            // a file from an earlier export must not pass for this one
+            clear(&out);
             let mut child = stream(&mut cmd, &tx)?;
-            let _ = wait_bounded(&mut child, 120);
-            if out.exists() {
-                Ok(format!("hashcat 22000 written to {}", out.display()))
-            } else {
-                Err("hcxpcapngtool wrote nothing".to_string())
-            }
+            let ran = wait_bounded(&mut child, 120)?;
+            let status = child.wait().map_err(|e| e.to_string())?;
+            let succeeded = ran == Ran::Exited && status.success();
+            export_result(succeeded, out.exists(), &out)
         })
     }
 }
@@ -1249,6 +1249,29 @@ struct EntProc {
 /// The deauth attack's argument vector, built in one place so a test can read
 /// it. aireplay-ng's own option table puts `-e essid` under the fake auth attack;
 /// the deauth attack documents -a, -c and the general options only.
+/// hcxdumptool's argument vector, built in one place so a test can read it.
+/// The status display flag this used to pass is a 6.x-era option; the file is
+/// what the run reads, so nothing needs the flag and nothing breaks when a newer
+/// hcxdumptool drops it.
+/// What the export says. The file has to be this run's file: a leftover from an
+/// earlier export would otherwise pass for a new one.
+fn export_result(tool_succeeded: bool, wrote: bool, out: &Path) -> Result<String, String> {
+    if tool_succeeded && wrote {
+        Ok(format!("hashcat 22000 written to {}", out.display()))
+    } else {
+        Err("hcxpcapngtool wrote nothing".to_string())
+    }
+}
+
+fn hcxdumptool_args(iface: &str, dump: &Path) -> Vec<String> {
+    vec![
+        "-i".to_string(),
+        iface.to_string(),
+        "-w".to_string(),
+        dump.display().to_string(),
+    ]
+}
+
 fn deauth_args(bssid: &str, ssid: &str, client: Option<&str>, frames: u32, iface: &str) -> Vec<String> {
     let _ = ssid;
     let mut out: Vec<String> = vec![
@@ -2375,5 +2398,46 @@ mod deauth_args_tests {
             "the deauth attack is given -e, which aireplay-ng documents for fake auth: {args:?}"
         );
         assert_eq!(args.last().unwrap(), "wlan0mon");
+    }
+}
+
+#[cfg(test)]
+mod hcxdumptool_args_tests {
+    use super::*;
+
+    #[test]
+    fn the_dump_is_asked_for_the_file_and_nothing_else() {
+        let args = hcxdumptool_args("wlan0mon", Path::new("/tmp/pmkid1.pcapng"));
+        assert_eq!(args[0], "-i");
+        assert_eq!(args[1], "wlan0mon");
+        assert_eq!(args[2], "-w");
+        assert_eq!(args[3], "/tmp/pmkid1.pcapng");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--enable_status")),
+            "the vector still carries a status display flag the tool does not need: {args:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod export_result_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_export_is_not_saved_by_a_leftover_file() {
+        let out = Path::new("/tmp/shabaka-handshake.22000");
+        let said = export_result(false, true, out);
+        assert!(
+            said.is_err(),
+            "a failed hcxpcapngtool was reported as a written file: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_good_export_says_where_the_file_is() {
+        let out = Path::new("/tmp/shabaka-handshake.22000");
+        let said = export_result(true, true, out).unwrap();
+        assert!(said.contains("shabaka-handshake.22000"), "{said:?}");
+        assert!(export_result(true, false, out).is_err());
     }
 }
