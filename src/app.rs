@@ -322,6 +322,7 @@ pub struct App {
     pub help_open: bool,
     pub passive: bool,
     pub cards_sel: usize,
+    pub auto_ask_deauth: bool,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -428,6 +429,7 @@ impl App {
             help_open: false,
             passive: false,
             cards_sel: 0,
+            auto_ask_deauth: true,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -750,6 +752,32 @@ impl App {
         self.auto.begin(&ap.ssid, &ap.bssid);
         self.auto_prompt = false;
         self.log("auto", format!("started on {} {}", ap.ssid, ap.bssid), true);
+
+        // the strategy comes from evidence, and says why it chose what it chose
+        let clients = self
+            .engine
+            .clients()
+            .iter()
+            .filter(|c| c.bssid.eq_ignore_ascii_case(&ap.bssid))
+            .count();
+        let card_24_only = self
+            .probe
+            .adapters
+            .first()
+            .and_then(|a| a.driver.as_deref())
+            .and_then(crate::cards::lookup)
+            .map(|card| card.bands.contains("2.4") && card.bands.contains("only"))
+            .unwrap_or(false);
+        let plan = crate::strategy::plan(&crate::strategy::Evidence {
+            pmf: ap.pmf,
+            clients,
+            card_24_only,
+        });
+        self.auto_ask_deauth = plan.ask_deauth;
+        self.log("auto", format!("strategy: {}", plan.reason), true);
+        if plan.scan == crate::strategy::Band::Only24 {
+            self.log("scan", "2.4 GHz only card: the scan is filtered to 2.4".to_string(), true);
+        }
         self.message = Some(format!("auto test: {}", ap.ssid));
     }
 
@@ -827,7 +855,16 @@ impl App {
                 }
             }
             AutoAction::AskDeauth => {
-                if self.passive {
+                if !self.auto_ask_deauth {
+                    // the strategy decided frames would not help
+                    self.auto.deauth_asked = true;
+                    self.auto.deauth_ok = false;
+                    self.log(
+                        "auto",
+                        "no deauth: the strategy says frames would not help here".to_string(),
+                        true,
+                    );
+                } else if self.passive {
                     // nothing is transmitted, so there is no question to ask
                     self.auto.deauth_asked = true;
                     self.auto.deauth_ok = false;
@@ -1736,6 +1773,22 @@ impl App {
                 Action::Verify => {
                     let verify = self.verify_capture();
                     self.log("capture", format!("verified: {}", verify.summary()), verify.complete());
+                    let mut missing = Vec::new();
+                    if verify.m1 == 0 {
+                        missing.push("M1");
+                    }
+                    if verify.m2 == 0 {
+                        missing.push("M2");
+                    }
+                    if verify.m3 == 0 {
+                        missing.push("M3");
+                    }
+                    if verify.m4 == 0 {
+                        missing.push("M4");
+                    }
+                    if let Some(advice) = crate::strategy::after_capture(&missing.join(", ")) {
+                        self.log("capture", advice, false);
+                    }
                     self.run.mark_verified(verify);
                 }
                 Action::None => {}
@@ -1899,6 +1952,11 @@ impl App {
                     });
                     self.crack_note = self.export_note.clone();
                 } else {
+                    if let Some(advice) =
+                        crate::strategy::after_crack(false, self.lists.get(self.list_sel).map(|l| l.entries as u64).unwrap_or(0))
+                    {
+                        self.log("crack", advice, false);
+                    }
                     self.log("crack", format!("finished: {:?}", result), result.is_ok());
                     self.crack_note = Some(match result {
                         Ok(m) => m,

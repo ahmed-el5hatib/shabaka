@@ -23,6 +23,7 @@ mod plan;
 mod portal;
 mod safety;
 mod session;
+mod strategy;
 mod tools;
 mod wordlist;
 mod probe;
