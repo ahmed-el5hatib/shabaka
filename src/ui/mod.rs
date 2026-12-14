@@ -2089,8 +2089,15 @@ mod screen_tests {
             "status text was drawn over a panel: {rows:?}");
         let step_lines = rows.iter().filter(|r| r.contains("· (simulated) preparation")).count();
         assert!(step_lines <= 1, "a progress line was drawn {step_lines} times: {rows:?}");
-        let version_lines = rows.iter().filter(|r| r.contains("v0.3.4")).count();
-        assert_eq!(version_lines, 1, "the version line appears {version_lines} times");
+        // Read the version from the build, never from a literal: a hardcoded
+        // string turns this test red on the next version bump while the screen
+        // is fine.
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let version_lines = rows.iter().filter(|r| r.contains(&version)).count();
+        assert_eq!(
+            version_lines, 1,
+            "the version line {version} appears {version_lines} times: {rows:?}"
+        );
     }
 
     #[test]
