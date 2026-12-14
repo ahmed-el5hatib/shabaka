@@ -1089,6 +1089,10 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(format!("built  {}", built.display()), Style::new().fg(DIM))));
     }
     lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("wordlists folder  {}  (0700, drop your own .txt lists here)", crate::wordlist::shared_dir().display()),
+        Style::new().fg(DIM),
+    )));
     lines.push(hint("↑↓ move   space toggle   s sizes   d download   p plan   b build   esc back"));
     frame.render_widget(Paragraph::new(lines).block(panel(" builder ")).wrap(Wrap { trim: false }), inset(area));
 }

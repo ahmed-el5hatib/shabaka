@@ -349,15 +349,33 @@ impl App {
         let mut menu = ListState::default();
         menu.select(Some(0));
         let sim = engine.simulated();
-        let starter = session.path("wordlists/starter.txt");
-        let _ = std::fs::create_dir_all(session.path("wordlists"));
-        let _ = std::fs::write(&starter, wordlist::starter_text());
-        let lists = vec![ListEntry {
-            label: format!("starter list ({})", wordlist::count_lines(&starter)),
-            path: starter,
-            entries: wordlist::count_lines(&session.path("wordlists/starter.txt")),
-            origin: "shipped".to_string(),
-        }];
+        // one shared folder for every session, so a list is downloaded once
+        let shared = wordlist::ensure_shared().unwrap_or_else(|_| wordlist::shared_dir());
+        let starter = shared.join("starter.txt");
+        if !starter.exists() {
+            let _ = std::fs::write(&starter, wordlist::starter_text());
+        }
+        let mut lists: Vec<ListEntry> = wordlist::installed(&shared)
+            .into_iter()
+            .map(|list| ListEntry {
+                label: format!("{} ({} lines)", list.name, list.lines),
+                path: list.path,
+                entries: list.lines as usize,
+                origin: if list.name == "starter.txt" {
+                    "shipped".to_string()
+                } else {
+                    "shared wordlist folder".to_string()
+                },
+            })
+            .collect();
+        if lists.is_empty() {
+            lists.push(ListEntry {
+                label: format!("starter list ({})", wordlist::count_lines(&starter)),
+                path: starter.clone(),
+                entries: wordlist::count_lines(&starter),
+                origin: "shipped".to_string(),
+            });
+        }
         let tools = tools::detect();
         let mut app = App {
             probe,
@@ -1281,19 +1299,18 @@ impl App {
         }
         let profile = self.builder.profile;
         let words = wordlist::generate_from_ssid(&ssid, profile);
-        let path = self.session.path(&format!("wordlists/targeted-{ssid}.txt"));
+        let path = wordlist::shared_dir().join(format!("targeted-{ssid}.txt"));
         let body = words.join("\n");
-        match self.session.write_text(&format!("wordlists/targeted-{ssid}.txt"), &body) {
-            Ok(p) => {
+        match std::fs::write(&path, &body) {
+            Ok(()) => {
                 self.log("wordlist", format!("targeted list for {ssid}: {} entries", words.len()), true);
                 self.lists.push(ListEntry {
                     label: format!("targeted {ssid} ({} / {})", words.len(), profile.label()),
-                    path: p,
+                    path: path.clone(),
                     entries: words.len(),
                     origin: "generated".to_string(),
                 });
                 self.list_sel = self.lists.len() - 1;
-                let _ = path;
             }
             Err(e) => self.message = Some(e.to_string()),
         }
@@ -1411,7 +1428,7 @@ impl App {
         }
         let ssid = self.target.as_ref().map(|t| t.ssid.clone()).unwrap_or_default();
         let spec = self.builder.spec(ssid);
-        let dir = self.session.dir.join("wordlists");
+        let dir = wordlist::shared_dir();
         let slot = Arc::clone(&self.builder.slot);
         *slot.lock().unwrap() = None;
         self.builder.note = Some("counting".to_string());
@@ -1434,7 +1451,7 @@ impl App {
                 return;
             }
         };
-        let path = self.session.path("wordlists/built.txt");
+        let path = wordlist::shared_dir().join("built.txt");
         match wordlist::commit(&plan, &path) {
             Ok(()) => {
                 self.log("builder", format!("built {} entries -> {}", plan.entries, path.display()), true);
@@ -1457,7 +1474,7 @@ impl App {
             return;
         }
         let Some(src) = wordlist::source(id) else { return };
-        let dest = self.session.path(&format!("wordlists/downloads/{id}.txt"));
+        let dest = wordlist::shared_dir().join(format!("{id}.txt"));
         let url = src.url;
         self.builder.note = Some(format!("downloading {}", src.label));
         self.builder.job = Some(Job::spawn(move |_tx| {

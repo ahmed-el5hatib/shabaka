@@ -305,6 +305,10 @@ export line. A passphrase found and "not in dictionary" are both real results.
 
 ### Builder
 
+Lists live in one folder shared by every session, `~/.local/share/shabaka/wordlists` (0700), so a
+list is downloaded once and used by every run after it, and anything he drops in there by hand shows
+up on the screen with its size. The path is printed on the Builder screen.
+
 Sources, mutations, and the count, size and estimated time before it builds anything. Nothing
 is downloaded until you ask for it. In this shot two sources are selected but not downloaded,
 so the plan is refused and says which file is missing, which is the point: the count comes

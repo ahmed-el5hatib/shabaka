@@ -496,3 +496,101 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+// ---- where the lists live -------------------------------------------------
+
+/// The one place wordlists live, shared by every session, so a list is
+/// downloaded once and used by every run after it.
+pub fn shared_dir() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    std::path::PathBuf::from(home).join(".local/share/shabaka/wordlists")
+}
+
+/// Create the folder if it is missing, 0700 like the session folder, so lists
+/// he drops in himself are not readable by anyone else on the machine.
+pub fn ensure_dir_at(root: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let dir = root.join("wordlists");
+    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+/// The shared folder, created if it is missing.
+pub fn ensure_shared() -> std::io::Result<std::path::PathBuf> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    ensure_dir_at(&std::path::PathBuf::from(home).join(".local/share/shabaka"))
+}
+
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub bytes: u64,
+    pub lines: u64,
+}
+
+/// Every list already in the folder, by name, with its real size.
+pub fn installed(dir: &std::path::Path) -> Vec<Installed> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<Installed> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().map(|e| e == "txt").unwrap_or(false))
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().to_string();
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            Some(Installed { name, lines: count_lines(&path) as u64, path, bytes })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_folder_is_created_private() {
+        let root = std::env::temp_dir().join(format!("shabaka-wl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = ensure_dir_at(&root).expect("the folder should be created");
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "the wordlist folder must be private");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_is_in_the_folder_is_listed_with_its_real_size() {
+        let root = std::env::temp_dir().join(format!("shabaka-wl2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = ensure_dir_at(&root).unwrap();
+        std::fs::write(dir.join("mine.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("notes.md"), "not a list").unwrap();
+        let found = installed(&dir);
+        assert_eq!(found.len(), 1, "only .txt files are lists: {found:?}");
+        assert_eq!(found[0].name, "mine.txt");
+        assert_eq!(found[0].lines, 3);
+        assert_eq!(found[0].bytes, 14);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_folder_lists_nothing_rather_than_failing() {
+        let root = std::env::temp_dir().join(format!("shabaka-wl3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = ensure_dir_at(&root).unwrap();
+        assert!(installed(&dir).is_empty());
+        assert!(installed(&root.join("nowhere")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
