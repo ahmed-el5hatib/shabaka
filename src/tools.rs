@@ -13,6 +13,7 @@ pub enum Group {
     Framework,
     Crack,
     Net,
+    Eap,
 }
 
 impl Group {
@@ -24,6 +25,7 @@ impl Group {
             Group::Framework => "frameworks",
             Group::Crack => "cracking",
             Group::Net => "system",
+            Group::Eap => "802.1X",
         }
     }
 }
@@ -45,6 +47,8 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec { bin: "wash", pkg: "reaver", group: Group::Wps, what: "WPS check" },
     ToolSpec { bin: "reaver", pkg: "reaver", group: Group::Wps, what: "WPS run" },
     ToolSpec { bin: "bully", pkg: "bully", group: Group::Wps, what: "WPS run, alternative" },
+    ToolSpec { bin: "hostapd-wpe", pkg: "hostapd-wpe", group: Group::Eap, what: "enterprise twin with a rogue RADIUS" },
+    ToolSpec { bin: "asleap", pkg: "asleap", group: Group::Eap, what: "mschapv2 offline crack" },
     ToolSpec { bin: "wifite", pkg: "wifite", group: Group::Framework, what: "automated suite" },
     ToolSpec { bin: "bettercap", pkg: "bettercap", group: Group::Framework, what: "framework" },
     ToolSpec { bin: "mdk4", pkg: "mdk4", group: Group::Framework, what: "frame injection tests" },

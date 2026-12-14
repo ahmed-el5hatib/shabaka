@@ -41,6 +41,8 @@ pub struct Ap {
     pub beacons: u64,
     pub clients: usize,
     pub pmf: Pmf,
+    /// From the RSN element in the scan capture; empty when no beacon was read.
+    pub rsn: crate::capture::Rsn,
 }
 
 impl Ap {
@@ -112,6 +114,17 @@ pub struct Report {
     pub deauth_frames: u32,
     pub wps_count: usize,
     pub crack_secs: f64,
+    pub wps_path: String,
+    pub wps_secs: f64,
+    pub wps_psk: Option<String>,
+    pub wpa3: String,
+    pub wpa3_note: String,
+    pub wep_key: Option<String>,
+    pub ent_captures: usize,
+    pub ent_password: Option<String>,
+    pub rogue: Vec<String>,
+    pub portal_devices: usize,
+    pub portal_submissions: usize,
 }
 
 impl Report {
@@ -134,6 +147,36 @@ impl Report {
         ));
         s.push_str(&format!("- pmkid: {}\n", if self.pmkid { "captured" } else { "not captured" }));
         s.push_str(&format!("- wps: {}\n", if self.wps.is_empty() { "not checked" } else { &self.wps }));
+        if !self.wps_path.is_empty() {
+            s.push_str(&format!(
+                "- wps path: {} in {:.0}s{}\n",
+                self.wps_path,
+                self.wps_secs,
+                match &self.wps_psk {
+                    Some(psk) => format!(", passphrase `{psk}`"),
+                    None => String::new(),
+                }
+            ));
+        }
+        if !self.wpa3.is_empty() {
+            s.push_str(&format!("- wpa3 posture: {}\n", self.wpa3));
+            if !self.wpa3_note.is_empty() {
+                s.push_str(&format!("  - {}\n", self.wpa3_note));
+            }
+        }
+        if let Some(key) = &self.wep_key {
+            s.push_str(&format!("- wep key: `{key}` (the network is broken whatever the key)\n"));
+        }
+        if self.ent_captures > 0 {
+            s.push_str(&format!(
+                "- enterprise: {} mschapv2 exchange(s) captured by the twin{}\n",
+                self.ent_captures,
+                match &self.ent_password {
+                    Some(p) => format!(", password `{p}`"),
+                    None => ", not cracked".to_string(),
+                }
+            ));
+        }
         s.push_str(&format!(
             "- wordlist: {} ({} entries)\n",
             if self.wordlist_label.is_empty() { "-" } else { &self.wordlist_label },
@@ -153,6 +196,18 @@ impl Report {
         s.push_str("\n## what the test proved, and what to change\n\n");
         for (i, finding) in findings.iter().enumerate() {
             s.push_str(&format!("{}. {}\n   - change: {}\n", i + 1, finding.proved, finding.step));
+        }
+        if self.portal_devices > 0 {
+            s.push_str(&format!(
+                "\n## portal awareness test\n\n- devices that reached the lookalike page: {}\n- of those, how many typed something into it: {}\n- no submitted value was read or kept, by design\n",
+                self.portal_devices, self.portal_submissions
+            ));
+        }
+        if !self.rogue.is_empty() {
+            s.push_str("\n## rogue access points seen\n\n");
+            for line in &self.rogue {
+                s.push_str(&format!("- {line}\n"));
+            }
         }
         s.push_str(&format!(
             "\n## cleanup\n\n- adapter restored to managed mode: {}\n",

@@ -2,14 +2,28 @@
 
 ## Legal and ethical use
 
-shabaka sends deauthentication frames and captures handshakes. That is lawful only on a
+shabaka sends deauthentication frames, runs a WPS attack, captures handshakes, and can put a
+second access point on the air carrying your network's name. All of that is lawful only on a
 network you own, or one you have explicit written permission to test.
 
 If it is not your network and you do not have that permission in writing, do not run it
-against it. Deauth frames knock real devices off a real network, and a captured handshake
-is an offline attack on somebody's password: neither is a harmless read. This is the
-boundary of what the tool is for, and it is why the flow asks you to pick the network from
-the scanned list and states the frame count before it sends anything.
+against it. Deauth frames knock real devices off a real network, and a captured handshake is
+an offline attack on somebody's password: neither is a harmless read. This is the boundary of
+what the tool is for, and it is why the flow asks you to pick the network from the scanned
+list and states the frame count before it sends anything.
+
+Four screens do more than listen, and each one says so before it starts:
+
+- **WPS** sends registrar messages at one access point, and the PIN path can lock its WPS
+  setup until it is power-cycled.
+- **WEP** joins the network and replays traffic to make it generate the packets the key comes
+  from. That is active interference with a live network.
+- **Enterprise** puts a twin of the target on the air with a RADIUS of its own, and a client
+  that trusts any certificate will hand it a challenge and a response. It stays off until the
+  target's name is typed back, and it is armed for that one name only.
+- **Portal test** stands up a lookalike network and a page that asks for a password, to count
+  how many devices on the network would type into it. It is described in full below; the
+  submitted value is never read or kept.
 
 Testing a network you do not control can be a criminal offence where you live, and it can
 break the terms you agreed to with your provider. Knowing which rules apply to you is your
@@ -25,28 +39,33 @@ github.com/ahmed-el5hatib
 ```
 
 A guided terminal run over the aircrack-ng toolchain: find the adapter, put it in monitor
-mode, scan, lock a channel, capture a handshake, run a wordlist, then hand you the fix.
-Built for testing your own network.
+mode, scan, lock a channel, capture a handshake, run a wordlist, then hand you the fix. Built
+for testing your own network.
 
 Rust, ratatui, one screen per step.
 
 ## What it is for
 
-Manual Wi-Fi testing is eight or ten commands whose output you have to read in three
-different formats, and whose failure modes are silent: the capture that looks fine but has
-no handshake in it, the adapter left in monitor mode afterwards, the network that is not
-yours. shabaka turns that into one guided run that says what it is doing, checks its own
-work, and writes it down.
+Manual Wi-Fi testing is eight or ten commands whose output you have to read in three different
+formats, and whose failure modes are silent: the capture that looks fine but has no handshake
+in it, the adapter left in monitor mode afterwards, the network that is not yours. shabaka
+turns that into one guided run that says what it is doing, checks its own work, and writes it
+down.
+
+It also covers the paths a passphrase capture does not reach: WPS with pixiedust, the WPA3
+posture and its transition mode, WEP for the access points that still answer it, and
+WPA2-Enterprise, where there is no shared passphrase to capture at all.
 
 ## Requirements
 
 - Kali or Debian (tested code paths; see "what has not been proven" below).
 - A wireless adapter that supports **monitor mode and injection**.
 - Root.
-- The aircrack-ng suite. The Tools screen shows what is missing and the exact `apt` line;
-  it installs nothing without you typing `yes`.
+- The aircrack-ng suite. The Tools screen shows what is missing and the exact `apt` line; it
+  installs nothing without you typing `yes`.
 - Optional, used when present: `hcxdumptool` + `hcxtools` (PMKID, hashcat 22000 export),
-  `reaver`/`wash` (WPS check), `hashcat`, `nmcli`.
+  `reaver`/`wash`/`bully` (WPS), `hostapd-wpe` + `asleap` (enterprise), `hashcat`, `nmcli`.
+  The portal test needs `hostapd` and nothing else.
 
 ## Install and build
 
@@ -67,9 +86,11 @@ Flags:
 --help     usage
 ```
 
-Tests: `cargo test --release` (27 tests: airodump CSV, aircrack output, wash, iw parsers,
-pcap reader, PMF bit, four-way handshake classification, capture strategy decisions,
-wordlist builder, baseline diff, evil-twin detection, candidate check, device flags).
+Tests: `cargo test --release` (51 tests: airodump CSV, aircrack output, wash, reaver, iw
+parsers, pcap reader, PMF and RSN readers, four-way handshake classification, capture strategy
+decisions, WPS path order, WPA3 posture, WEP IV counting, hostapd-wpe config rewrite and log
+parsing, portal page and hit tally, rogue access point detection, wordlist builder, baseline
+diff, evil-twin detection, candidate check, device flags).
 
 ## First run, step by step
 
@@ -93,7 +114,12 @@ wordlist builder, baseline diff, evil-twin detection, candidate check, device fl
 At the end the adapter must be back in managed mode. If it is not:
 `sudo airmon-ng stop wlan0mon` then `sudo nmcli device set wlan0 managed yes`.
 
-## Screens
+## The screens
+
+Every screenshot below is the real binary in a real terminal, driven with real key presses
+under a virtual display. They come from `--sim`, because the machine this was built on has no
+wireless card: the status bar says "simulated engine" in each one, and the numbers are the
+simulated ones.
 
 | key | screen | what it does |
 | --- | --- | --- |
@@ -105,13 +131,199 @@ At the end the adapter must be back in managed mode. If it is not:
 | h | Handshake | the capture strategy: PMF, client, frames per round, verify |
 | d | Deauth | pick the network from the list, stated frame count, bounded rounds |
 | k | PMKID | capture without a client, the path when PMF is on |
-| w | WPS | which access points answer WPS, and whether they are locked |
+| w | WPS | which access points answer WPS, then pixiedust first and the PIN as the fallback |
+| 3 | WPA3 | the RSN element: SAE, PSK, both, or neither, and what transition mode means |
+| e | WEP | the old access points: fake auth, arp replay, IVs, then the key |
+| x | Enterprise | twin with a rogue RADIUS, off until the target's name is typed back |
+| g | Rogue AP | lookalike names, an open twin of a secured network, and a portal check |
+| c | Portal test | lookalike network and page: who reaches it, who types into it |
 | l | Wordlist | run a list, check a candidate passphrase, export for hashcat |
 | b | Builder | download, merge, dedupe, mutate; states count, size and time before it builds |
-| o | Tools | 17 tools, found or missing, the exact apt line, install only after `yes` |
+| o | Tools | 19 tools, found or missing, the exact apt line, install only after `yes` |
 | n | Devices | who is on the network, open ports, allowlist, per-device flags with fixes |
 | v | Coverage | signal per network over time, weak spots in red |
 | r | Report | the session written down, plus what to change |
+
+### Menu
+
+The run list, and on the right what this machine actually has: adapters, the toolchain, and
+whether the process is root. The letter beside each step jumps straight to it.
+
+![The menu, with the banner and the environment panel](docs/screenshots/menu.png)
+
+### Preflight
+
+Four checks with the reason attached to each: adapter present, monitor mode supported, the
+aircrack-ng suite found, and privileges. "What this means" is the part worth reading before
+anything else runs.
+
+![Preflight, with the four checks and the notes under them](docs/screenshots/preflight.png)
+
+### Adapters
+
+One row per wireless interface, with the driver and whether it can do monitor mode. Enter
+selects it; nothing else on this screen touches the card.
+
+![The adapters screen with one simulated adapter selected](docs/screenshots/adapters.png)
+
+### Monitor mode
+
+Enter puts the card into monitor mode and hands it back on the way out. The screen names which
+program is holding the card, because that is what makes `airmon-ng` fail on a stock Debian
+install.
+
+![Monitor mode, with the interface name and who is holding the card](docs/screenshots/monitor-mode.png)
+
+### Scan
+
+Access points with BSSID, channel, band, encryption, signal and client count. When one name is
+advertised by two different BSSIDs, the footer says so and names the tells: channel, encryption,
+signal, hardware prefix.
+
+![The scan list, with the evil twin warning in the footer](docs/screenshots/scan.png)
+
+### Target
+
+The same list, one row picked. Enter locks the channel and band, so the capture does not hop.
+
+![The target screen with one network locked](docs/screenshots/target.png)
+
+### Handshake
+
+The capture strategy as four readable lines: PMF, the client it picked, the frame budget, and
+the phase. The last line is the verification: how many EAPOL frames are in the file and which
+of M1-M4 were seen. `done` plus `complete` is the only success.
+
+![The handshake screen after verification: phase done, four EAPOL frames, complete](docs/screenshots/handshake.png)
+
+### Deauth
+
+The network is picked from the scanned list, the frame count is stated before anything is
+sent, and the rounds are bounded.
+
+![The deauth screen with the network and the frame count](docs/screenshots/deauth.png)
+
+### PMKID
+
+The path when PMF is on and deauth is ignored: no client needed, one capture, then the hashcat
+export.
+
+![PMKID capture, with the tool's own output](docs/screenshots/pmkid.png)
+
+### WPS
+
+`wash` first, then two attack paths in a fixed order. **Pixiedust** is the first one because it
+is offline: it takes the M1/M3 exchange and attacks the registrar's nonce, so it needs no PIN
+guesses and cannot lock the access point. The **PIN** path is the fallback, and it is the slow
+one: it guesses against the live registrar and locks the AP after a few wrong tries. The
+screen reports which path worked and how long it took.
+
+![WPS: two access points from wash, and pixiedust recovering the passphrase in 9 seconds](docs/screenshots/wps-pixiedust.png)
+
+### WPA3
+
+Enter reads the RSN information element for the target out of the scan capture and names the
+AKM suites rather than the summary airodump prints. SAE only is the good answer. **SAE and PSK
+together is the finding**: the network offers both, so a client that asks for WPA2 is served
+WPA2, and from there the passphrase falls to the same offline attack as any WPA2 network. An
+SAE flood is a denial of service against everyone on the network, not a test of the passphrase,
+so shabaka does not do it.
+
+![WPA3 screen on a network in transition mode, with the finding and the change](docs/screenshots/wpa3-transition.png)
+
+### WEP
+
+For the old access points that still answer it: fake authentication, arp replay to make the
+network generate traffic, the IV count, then `aircrack-ng`. The key is not the point and the
+screen says so.
+
+![The WEP screen with the IV count complete and the key recovered](docs/screenshots/wep.png)
+
+### Enterprise
+
+WPA2-Enterprise has no shared passphrase to capture, so the weak point is the client's trust in
+the RADIUS server. This screen puts a twin of the target on the air with a RADIUS of its own,
+and a client that accepts any certificate hands over an MSCHAPv2 challenge and response, which
+`asleap` then attacks offline.
+
+It is off by default and it stays off until the target's name is typed back, which arms it for
+that one name for that run only. Changing the target disarms it.
+
+![The enterprise twin running, with one captured exchange](docs/screenshots/enterprise.png)
+
+![The same exchange cracked offline, with the password](docs/screenshots/enterprise-cracked.png)
+
+### Portal awareness test
+
+A lookalike network carrying the target's name, and a page that asks for a password. The point
+is the count: how many devices on the network would type a password into a page that appeared
+by itself. That count is the case for WPA3 and for training, and it is the whole value.
+
+What it records: the time, the device's address, and which of two events happened (the page was
+served, or something was submitted). What it never records: the submitted value. The request
+body is drained straight to the void as it arrives, so no password is kept in memory, in a log,
+or in the session folder. There is a test for that: the value is posted to a live server on the
+loopback and then looked for in everything the server kept.
+
+It is off by default, armed only by typing the target's name back, and it is for a network you
+own or have written permission to test. Serving the page is not the same as a full captive
+portal: for devices to pop it up by themselves you still need DHCP and a DNS answer pointing at
+this machine, which the tool does not set up.
+
+![The portal awareness test: three devices reached the page, one sent something](docs/screenshots/portal-test.png)
+
+### Rogue AP
+
+Detection only. It looks at what the scan already holds for lookalike names, an open twin of a
+secured network, and an open network advertising itself as free or guest access. It also makes
+one unauthenticated GET to this machine's own gateway to see whether that gateway answers with
+a login page, which is the check for "is the network I am on right now showing me a portal".
+
+![The rogue access point screen with the findings and the portal check](docs/screenshots/rogue-ap.png)
+
+### Wordlist
+
+The lists in the session folder, the crack run, a candidate passphrase check, and the hashcat
+export line. A passphrase found and "not in dictionary" are both real results.
+
+![The wordlist screen after a run that found the passphrase](docs/screenshots/wordlist.png)
+
+### Builder
+
+Sources, mutations, and the count, size and estimated time before it builds anything. Nothing
+is downloaded until you ask for it.
+
+![The builder with a computed plan](docs/screenshots/builder.png)
+
+### Tools
+
+19 tools, each with what it is for and whether it is installed. Enter shows the exact `apt`
+line; nothing is installed until `yes` is typed.
+
+![The tools screen listing every tool as missing on this machine](docs/screenshots/tools.png)
+
+### Devices
+
+Who is on the network, which ports answer, which devices are on your allowlist, and one line per
+device with the fix. Discovery and port checks only: nothing here logs in to a device.
+
+![The devices screen with one device selected and its flags](docs/screenshots/devices.png)
+
+### Coverage
+
+Signal per network over time, one column per sample. Green is strong, yellow is usable, red is a
+weak spot.
+
+![Coverage, with one column per scan sample](docs/screenshots/coverage.png)
+
+### Report
+
+The session written down from what was actually logged: evidence first, then one numbered
+finding per thing the run proved, each with the change that fixes it. Up and down scroll it.
+
+![The report, evidence section](docs/screenshots/report.png)
+
+![The report, findings and fixes](docs/screenshots/report-findings.png)
 
 ## The capture step, which is the point
 
@@ -128,23 +340,32 @@ At the end the adapter must be back in managed mode. If it is not:
 ## Two rules that do not move
 
 1. **The adapter always comes back to managed mode.** On exit, on Ctrl+C, on a panic. The
-   report says whether the restore ran. A pulled adapter or a SIGKILL cannot be caught, and
-   the tool does not pretend otherwise.
+   report says whether the restore ran. Every long-running child the tool starts (airodump,
+   the enterprise twin, the lookalike network, the portal server) is killed on the way out, so
+   nothing of shabaka's is left holding the card. A pulled adapter or a SIGKILL cannot be
+   caught, and the tool does not pretend otherwise.
 2. **Nothing on the LAN is attacked.** The Devices screen discovers devices, checks which
    ports answer, and gives the hardening line. It never logs in to, authenticates against,
    or changes a device on the network. Deauth runs only on a network picked from the
-   scanned list, at one client, with a stated frame count.
+   scanned list, at one client, with a stated frame count. The portal page records that a
+   submission happened and never reads the value.
 
 ## Where things live
 
 ```
 ~/.local/share/shabaka/sessions/<timestamp>/session.jsonl   every step, timestamped
                                            /captures/       handshakes, pmkid, airodump.log
+                                           /wep/            the WEP capture and its log
+                                           /enterprise/     the twin's config and hostapd-wpe log
+                                           /portal/         the lookalike's config and log
                                            /wordlists/      starter, targeted, built, downloads
                                            /report.md       the end-of-run report
 ~/.local/share/shabaka/baseline.json                        devices and access points snapshot
 ~/.local/share/shabaka/known_devices.txt                    your allowlist
 ```
+
+The portal hit list lives in the report and in the session log as time, device and event. The
+submitted value is not written anywhere, because it is never read.
 
 ## Scheduled audit
 
@@ -159,15 +380,27 @@ At the end the adapter must be back in managed mode. If it is not:
 Everything wireless. No wireless adapter, no aircrack-ng suite and no capabilities existed
 in the environment this was built in, so these commands have never executed against a card:
 
-`airmon-ng start|stop`, `airodump-ng` (scan and capture), `aireplay-ng --deauth`,
-`aircrack-ng` (both the handshake count and the wordlist run), `hcxdumptool`,
-`hcxpcapngtool`, `wash`, `nmcli device set ... managed`.
+`airmon-ng start|stop`, `airodump-ng` (scan, capture and the WEP capture), `aireplay-ng`
+`--deauth`, `--fakeauth`, `--arpreplay`, `aircrack-ng` (handshake count, wordlist run and the
+WEP key), `hcxdumptool`, `hcxpcapngtool`, `wash`, `reaver -K 1` and the PIN run, `bully`,
+`hostapd-wpe`, `asleap`, `hostapd` for the lookalike, `nmcli device set ... managed`.
 
-The pcap reader, the PMF bit reader and the M1-M4 classifier have only seen pcaps built
-inside the tests. The restore-on-exit path has only been exercised against the simulated
-engine. What has run for real: `--probe`, `--audit` (it scanned a real LAN and stored a
-baseline), the tool detection, and every screen and key path, driven with real key presses
-in a real terminal under a virtual display.
+The parsers behind those screens have only seen output shaped the way the tools document it:
+the reaver PIN/PSK lines, the wash table, the RSN element, the airodump IV column, the
+hostapd-wpe `mschapv2:` block, the asleap password line. The pcap reader, the PMF and RSN
+readers and the M1-M4 classifier have only seen pcaps built inside the tests. The restore-on-
+exit path has only been exercised against the simulated engine, and the portal page has only
+been exercised against a real HTTP client on the loopback.
+
+Two things worth knowing before a real run: `hostapd-wpe`'s certificate paths differ between
+packages, so the screen rewrites the packaged config when `/etc/hostapd-wpe/hostapd-wpe.conf`
+exists and falls back to a built-in template when it does not; and the portal test needs DHCP
+and a DNS answer of your own for devices to pop the page up automatically, which the tool does
+not configure.
+
+What has run for real: `--probe`, `--audit` (it scanned a real LAN and stored a baseline), the
+tool detection, the portal HTTP server against a real client, and every screen and key path,
+driven with real key presses in a real terminal under a virtual display.
 
 The first real run is therefore testing, in this order: does airmon-ng name the monitor
 interface the way the parser expects; does airodump write its CSV where we read it; does

@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, List, ListItem, Paragra
 use ratatui::Frame;
 
 use crate::app::{App, Screen, MENU};
+use crate::attacks::{Severity, Wpa3Mode};
 use crate::probe::Probe;
 use crate::wordlist;
 
@@ -66,6 +67,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Deauth => draw_deauth(frame, rows[2], app),
         Screen::Pmkid => draw_pmkid(frame, rows[2], app),
         Screen::Wps => draw_wps(frame, rows[2], app),
+        Screen::Wpa3 => draw_wpa3(frame, rows[2], app),
+        Screen::Wep => draw_wep(frame, rows[2], app),
+        Screen::Enterprise => draw_enterprise(frame, rows[2], app),
+        Screen::Rogue => draw_rogue(frame, rows[2], app),
+        Screen::Portal => draw_portal(frame, rows[2], app),
         Screen::Wordlist => draw_wordlist(frame, rows[2], app),
         Screen::Builder => draw_builder(frame, rows[2], app),
         Screen::Tools => draw_tools(frame, rows[2], app),
@@ -561,38 +567,363 @@ fn draw_pmkid(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_wps(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .constraints([Constraint::Min(5), Constraint::Length(10)])
         .split(inset(area));
-    let header = Row::new(vec!["bssid", "ssid", "locked", "vendor"]).style(Style::new().fg(ACCENT));
+    let header = Row::new(vec!["", "bssid", "ssid", "locked", "vendor"])
+        .style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
     let rows: Vec<Row> = app
         .wps_rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(i, row)| {
             Row::new(vec![
+                Cell::from(if i == app.wps_sel { "▌" } else { " " }),
                 Cell::from(row.bssid.clone()),
                 Cell::from(row.ssid.clone()),
                 Cell::from(if row.locked { "yes" } else { "no" }),
                 Cell::from(row.vendor.clone()),
             ])
-            .style(Style::new().fg(INK))
+            .style(if i == app.wps_sel {
+                Style::new().fg(Color::Rgb(240, 255, 250)).bg(ACCENT_DIM)
+            } else {
+                Style::new().fg(INK)
+            })
         })
         .collect();
     let table = Table::new(
         rows,
-        [Constraint::Length(18), Constraint::Length(24), Constraint::Length(7), Constraint::Length(12)],
+        [
+            Constraint::Length(1),
+            Constraint::Length(18),
+            Constraint::Length(24),
+            Constraint::Length(7),
+            Constraint::Length(12),
+        ],
     )
     .header(header)
     .column_spacing(1)
     .block(panel(" wps "));
     frame.render_widget(table, chunks[0]);
-    let footer = vec![
-        Line::from(Span::styled(
-            if app.wps_rows.is_empty() { "no check run yet".to_string() } else { format!("{} access point(s)", app.wps_rows.len()) },
+
+    let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "pixiedust first: it is offline and takes seconds on a weak nonce. the pin path is the fallback.",
+        Style::new().fg(DIM),
+    )));
+    for (i, mode) in crate::attacks::wps_plan(false).iter().enumerate() {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {} ", if i == 0 { "1" } else { "2" }), Style::new().fg(ACCENT_DIM)),
+            Span::styled(format!("{:<10}", mode.label()), Style::new().fg(INK)),
+            Span::styled(mode.detail(), Style::new().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    if app.wps_history.is_empty() && app.wps_attack_job.is_none() {
+        lines.push(Line::from(Span::styled(
+            if app.wps_rows.is_empty() {
+                "no check run yet".to_string()
+            } else {
+                format!("{} access point(s): ↑↓ pick one", app.wps_rows.len())
+            },
             Style::new().fg(DIM),
-        )),
-        hint(if app.wps_job.is_some() { "checking..." } else { "enter check   esc back" }),
-    ];
-    frame.render_widget(Paragraph::new(footer), chunks[1]);
+        )));
+    }
+    for entry in app.wps_history.iter().rev().take(2).rev() {
+        let colour = if entry.contains("worked") { ACCENT } else { WARN };
+        lines.push(Line::from(Span::styled(format!("  {entry}"), Style::new().fg(colour))));
+    }
+    if let Some(job) = &app.wps_attack_job {
+        lines.push(Line::from(Span::styled(
+            format!("  {} running", app.wps_attempt.mode.map(|m| m.label()).unwrap_or("attack")),
+            Style::new().fg(ACCENT),
+        )));
+        for line in job.tail(2) {
+            lines.push(Line::from(Span::styled(format!("  {line}"), Style::new().fg(DIM))));
+        }
+    }
+    lines.push(hint(if app.wps_job.is_some() {
+        "checking..."
+    } else {
+        "enter check   p pixiedust   i pin   ↑↓ pick   esc back"
+    }));
+    frame.render_widget(Paragraph::new(lines).block(panel(" run ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_wpa3(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines: Vec<Line> = Vec::new();
+    match &app.target {
+        Some(t) => {
+            lines.push(kv("target", format!("{}  {}", t.ssid, t.bssid), INK));
+            lines.push(kv("channel", format!("{} ({})", t.channel, t.band().label()), INK));
+            lines.push(kv("airodump says", t.encryption(), INK));
+            let rsn = t.rsn;
+            let suites = {
+                let mut parts = Vec::new();
+                if rsn.sae {
+                    parts.push("SAE");
+                }
+                if rsn.psk {
+                    parts.push("PSK");
+                }
+                if rsn.eap {
+                    parts.push("802.1X");
+                }
+                if rsn.owe {
+                    parts.push("OWE");
+                }
+                if parts.is_empty() {
+                    "no RSN element read".to_string()
+                } else {
+                    parts.join(", ")
+                }
+            };
+            lines.push(kv("rsn akm suites", suites, INK));
+            lines.push(kv(
+                "pmf",
+                format!(
+                    "{} · {}",
+                    if rsn.mfpc { "required" } else { "not required" },
+                    if rsn.mfpr { "protected" } else { "unprotected" }
+                ),
+                if rsn.mfpc { ACCENT } else { WARN },
+            ));
+        }
+        None => lines.push(Line::from(Span::styled("no target: pick one first", Style::new().fg(BAD)))),
+    }
+    lines.push(Line::from(""));
+    match app.wpa3_mode {
+        Some(mode) => {
+            lines.push(Line::from(vec![
+                Span::styled("  mode              ", Style::new().fg(DIM)),
+                Span::styled(
+                    mode.label(),
+                    Style::new()
+                        .fg(match mode {
+                            Wpa3Mode::SaeOnly => ACCENT,
+                            Wpa3Mode::Transition => WARN,
+                            Wpa3Mode::Enterprise => WARN,
+                            Wpa3Mode::Wep | Wpa3Mode::Open => BAD,
+                            _ => INK,
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("what it means", Style::new().fg(ACCENT))));
+            lines.push(Line::from(Span::styled(format!("  {}", mode.means()), Style::new().fg(INK))));
+            if let Some(note) = mode.downgrade_note() {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(format!("  finding: {note}"), Style::new().fg(WARN))));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("the change", Style::new().fg(ACCENT))));
+            lines.push(Line::from(Span::styled(format!("  {}", mode.fix()), Style::new().fg(INK))));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                "enter reads the RSN element for the target out of the scan capture",
+                Style::new().fg(DIM),
+            )));
+            if let Some(note) = &app.wpa3_note {
+                lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
+            }
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("  {}", crate::attacks::sae_flood_note()),
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    lines.push(hint("enter read the rsn element   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" wpa3 ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_wep(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines: Vec<Line> = Vec::new();
+    match &app.target {
+        Some(t) => {
+            lines.push(kv("target", format!("{}  {}", t.ssid, t.bssid), INK));
+            lines.push(kv("channel", format!("{} ({})", t.channel, t.band().label()), INK));
+            lines.push(kv(
+                "encryption",
+                t.encryption(),
+                if t.encryption().to_ascii_uppercase().contains("WEP") { BAD } else { INK },
+            ));
+        }
+        None => lines.push(Line::from(Span::styled("no target: pick one first", Style::new().fg(BAD)))),
+    }
+    lines.push(Line::from(""));
+    lines.push(kv(
+        "state",
+        if app.wep_running {
+            app.wep_phase.clone().unwrap_or_else(|| "running".into())
+        } else {
+            app.wep_note.clone().unwrap_or_else(|| "idle".into())
+        },
+        if app.wep_key.is_some() { ACCENT } else if app.wep_running { WARN } else { DIM },
+    ));
+    let ivs = app.wep_ivs;
+    let filled = ((ivs.min(20_000) as f32 / 20_000.0) * 20.0).round() as usize;
+    lines.push(Line::from(vec![
+        Span::styled("  ivs               ", Style::new().fg(DIM)),
+        Span::styled("█".repeat(filled), Style::new().fg(ACCENT)),
+        Span::styled("░".repeat(20 - filled), Style::new().fg(ACCENT_DIM)),
+        Span::styled(format!("  {ivs} / 20000"), Style::new().fg(INK)),
+    ]));
+    if let Some(key) = &app.wep_key {
+        lines.push(Line::from(vec![
+            Span::styled("  key               ", Style::new().fg(DIM)),
+            Span::styled(key.clone(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "wep is broken by design: a few thousand packets are enough for the key whatever it is.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "the path is here for the old access points that still answer it, not because the key matters.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    lines.push(hint(if app.wep_running {
+        "enter stop   esc back"
+    } else {
+        "enter start: fake auth, arp replay, then aircrack   esc back"
+    }));
+    frame.render_widget(Paragraph::new(lines).block(panel(" wep ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_enterprise(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(13), Constraint::Min(4)])
+        .split(inset(area));
+
+    let mut lines: Vec<Line> = Vec::new();
+    match &app.target {
+        Some(t) => lines.push(kv("target", format!("{}  {}", t.ssid, t.bssid), INK)),
+        None => lines.push(Line::from(Span::styled("no target: pick one first", Style::new().fg(BAD)))),
+    }
+    lines.push(kv(
+        "state",
+        match (&app.ent.armed_for, app.ent.running) {
+            (_, true) => "running".to_string(),
+            (Some(ssid), false) => format!("armed for {ssid}"),
+            (None, false) => "off".to_string(),
+        },
+        if app.ent.running {
+            WARN
+        } else if app.ent.armed_for.is_some() {
+            ACCENT
+        } else {
+            DIM
+        },
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "this is the loudest thing in the tool: it puts a second access point on the air with the",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "target's name and a RADIUS of its own, so a client that trusts any certificate hands over",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "an mschapv2 challenge and response, which is then attacked offline. it stays off until the",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "target's name is typed back below, and it is armed for that one name only.",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(""));
+    if app.ent.armed_for.is_none() {
+        lines.push(Line::from(vec![
+            Span::styled("  type the ssid to arm it  ", Style::new().fg(DIM)),
+            Span::styled(app.ent.confirm.buf.clone(), Style::new().fg(ACCENT)),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "  enter starts the twin, enter again stops it, c cracks what it caught",
+            Style::new().fg(DIM),
+        )));
+    }
+    if let Some(note) = &app.ent.note {
+        lines.push(Line::from(Span::styled(format!("  {note}"), Style::new().fg(INK))));
+    }
+    frame
+        .render_widget(Paragraph::new(lines).block(panel(" enterprise ")).wrap(Wrap { trim: false }), chunks[0]);
+
+    let mut lower: Vec<Line> = Vec::new();
+    if app.ent.captures.is_empty() {
+        lower.push(Line::from(Span::styled(
+            "no exchange captured yet",
+            Style::new().fg(DIM),
+        )));
+    } else {
+        lower.push(Line::from(Span::styled("captured", Style::new().fg(ACCENT))));
+        for capture in app.ent.captures.iter().take(4) {
+            lower.push(Line::from(Span::styled(format!("  {}", capture.summary()), Style::new().fg(INK))));
+        }
+    }
+    if let Some(password) = &app.ent.cracked {
+        lower.push(Line::from(vec![
+            Span::styled("  password  ", Style::new().fg(DIM)),
+            Span::styled(password.clone(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    for line in app.ent.tail.iter().rev().take(2).rev() {
+        lower.push(Line::from(Span::styled(format!("  {line}"), Style::new().fg(DIM))));
+    }
+    lower.push(hint(if app.ent.running {
+        "enter stop the twin   c crack what it caught   esc back"
+    } else {
+        "type the ssid   enter arm / start   esc back"
+    }));
+    frame.render_widget(Paragraph::new(lower).block(panel(" eap ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_rogue(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "detection only: nothing here joins a network, and no page is filled in.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    if app.rogue.is_empty() {
+        lines.push(Line::from(Span::styled(
+            if app.rogue_note.is_some() {
+                "nothing in the scan looks like a twin of your network"
+            } else {
+                "enter checks the scan for lookalike names and an open twin"
+            },
+            Style::new().fg(if app.rogue_note.is_some() { ACCENT } else { DIM }),
+        )));
+    }
+    for rogue in app.rogue.iter().take(4) {
+        let colour = match rogue.severity {
+            Severity::High => BAD,
+            Severity::Medium => WARN,
+            Severity::Low => DIM,
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  [{}] ", rogue.severity.label()), Style::new().fg(colour)),
+            Span::styled(rogue.what.clone(), Style::new().fg(INK)),
+        ]));
+        lines.push(Line::from(Span::styled(format!("      fix: {}", rogue.fix), Style::new().fg(DIM))));
+    }
+    if let Some(portal) = &app.rogue_portal {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled("  portal check  ", Style::new().fg(DIM)),
+            Span::styled(portal.clone(), Style::new().fg(INK)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(hint("enter run the check   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" rogue access points ")).wrap(Wrap { trim: false }), inset(area));
 }
 
 fn draw_wordlist(frame: &mut Frame, area: Rect, app: &App) {
@@ -722,7 +1053,7 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_tools(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(6), Constraint::Length(6)])
+        .constraints([Constraint::Min(6), Constraint::Length(5)])
         .split(inset(area));
 
     let header = Row::new(vec!["tool", "state", "what it is for"]).style(Style::new().fg(ACCENT));
@@ -916,7 +1247,7 @@ fn draw_report(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(""));
         lines.push(hint("enter write the report   esc back"));
     } else {
-        for line in app.report_text.lines() {
+        for line in app.report_text.lines().skip(app.report_scroll) {
             lines.push(Line::from(Span::styled(line.to_string(), Style::new().fg(INK))));
         }
         lines.push(Line::from(""));
@@ -1014,4 +1345,100 @@ fn inset(area: Rect) -> Rect {
         width: area.width.saturating_sub(2),
         height: area.height.saturating_sub(1),
     }
+}
+
+fn draw_portal(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(12), Constraint::Min(4)])
+        .split(inset(area));
+
+    let mut lines: Vec<Line> = Vec::new();
+    match &app.target {
+        Some(t) => lines.push(kv("target", format!("{}  {}", t.ssid, t.bssid), INK)),
+        None => lines.push(Line::from(Span::styled("no target: pick one first", Style::new().fg(BAD)))),
+    }
+    lines.push(kv(
+        "state",
+        match (&app.portal_armed, app.portal_running) {
+            (_, true) => "running".to_string(),
+            (Some(ssid), false) => format!("armed for {ssid}"),
+            (None, false) => "off".to_string(),
+        },
+        if app.portal_running {
+            WARN
+        } else if app.portal_armed.is_some() {
+            ACCENT
+        } else {
+            DIM
+        },
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "portal awareness test: a lookalike network with the target's name, and a page that asks",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "for a password. it records that a device reached the page and that something was sent,",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "with the time and the device. it never reads or keeps the submitted value: the body is",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "drained as it arrives, so no password is in memory, in a log, or in the session folder.",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(Span::styled(
+        "for a network you own or have written permission to test. off until the name is typed back.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    if app.portal_armed.is_none() {
+        lines.push(Line::from(vec![
+            Span::styled("  type the ssid to arm it  ", Style::new().fg(DIM)),
+            Span::styled(app.portal_confirm.buf.clone(), Style::new().fg(ACCENT)),
+        ]));
+    } else {
+        let url = app.portal_url.clone().unwrap_or_else(|| "http://<this machine>/".to_string());
+        lines.push(Line::from(vec![
+            Span::styled("  page  ", Style::new().fg(DIM)),
+            Span::styled(url, Style::new().fg(INK)),
+        ]));
+    }
+    if let Some(note) = &app.portal_note {
+        lines.push(Line::from(Span::styled(format!("  {note}"), Style::new().fg(INK))));
+    }
+    frame
+        .render_widget(Paragraph::new(lines).block(panel(" portal awareness test ")).wrap(Wrap { trim: false }), chunks[0]);
+
+    let mut lower: Vec<Line> = Vec::new();
+    let (devices, submissions) = crate::portal::tally(&app.portal_hits);
+    if app.portal_hits.is_empty() {
+        lower.push(Line::from(Span::styled(
+            if app.portal_running { "nobody has reached the page yet" } else { "nothing recorded yet" },
+            Style::new().fg(DIM),
+        )));
+    } else {
+        lower.push(Line::from(vec![
+            Span::styled("  reached  ", Style::new().fg(DIM)),
+            Span::styled(format!("{devices} device(s)"), Style::new().fg(ACCENT)),
+            Span::styled("    typed something  ", Style::new().fg(DIM)),
+            Span::styled(
+                format!("{submissions}"),
+                Style::new().fg(if submissions > 0 { WARN } else { ACCENT }),
+            ),
+        ]));
+        for hit in app.portal_hits.iter().rev().take(4).rev() {
+            let colour = if hit.kind == crate::portal::Kind::Submission { WARN } else { INK };
+            lower.push(Line::from(Span::styled(format!("  {}", hit.line()), Style::new().fg(colour))));
+        }
+    }
+    lower.push(hint(if app.portal_running {
+        "enter stop the lookalike   esc back"
+    } else {
+        "type the ssid   enter arm / start   esc back"
+    }));
+    frame.render_widget(Paragraph::new(lower).block(panel(" who reached it ")).wrap(Wrap { trim: false }), chunks[1]);
 }

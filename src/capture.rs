@@ -25,6 +25,114 @@ impl Pmf {
     }
 }
 
+/// What the RSN information element says about the AKM suites and the two
+/// management-frame bits. This is what separates WPA2 from WPA3, and SAE-only
+/// from a transition mode that still answers a WPA2 client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rsn {
+    pub sae: bool,
+    pub psk: bool,
+    pub eap: bool,
+    pub owe: bool,
+    pub mfpc: bool,
+    pub mfpr: bool,
+}
+
+impl Rsn {
+    pub fn any(&self) -> bool {
+        self.sae || self.psk || self.eap || self.owe
+    }
+}
+
+/// AKM suite selectors, from the RSN element (OUI 00:0f:ac).
+pub fn parse_rsn(ie: &[u8]) -> Option<Rsn> {
+    if ie.len() < 8 {
+        return None;
+    }
+    let mut at = 2; // version
+    if at + 4 > ie.len() {
+        return None;
+    }
+    at += 4; // group cipher suite
+    if at + 2 > ie.len() {
+        return None;
+    }
+    let pairwise = u16::from_le_bytes([ie[at], ie[at + 1]]) as usize;
+    at += 2 + pairwise * 4;
+    if at + 2 > ie.len() {
+        return None;
+    }
+    let akm = u16::from_le_bytes([ie[at], ie[at + 1]]) as usize;
+    at += 2;
+    let mut out = Rsn::default();
+    for i in 0..akm {
+        let base = at + i * 4;
+        if base + 4 > ie.len() {
+            break;
+        }
+        let suite = &ie[base..base + 4];
+        if suite[..3] != [0x00, 0x0f, 0xac] {
+            continue;
+        }
+        match suite[3] {
+            1 | 3 | 5 => out.eap = true,          // 802.1X, FT-802.1X, 802.1X-SHA256
+            2 | 4 | 6 => out.psk = true,          // PSK, FT-PSK, PSK-SHA256
+            8 | 9 => out.sae = true,              // SAE, FT-SAE
+            18 | 25 => out.owe = true,            // OWE, OWE-TRANSITION
+            24 => out.sae = true,                 // SAE-EXT-KEY (WPA3)
+            _ => {}
+        }
+    }
+    at += akm * 4;
+    if at + 2 <= ie.len() {
+        let caps = u16::from_le_bytes([ie[at], ie[at + 1]]);
+        out.mfpc = caps & 0x0080 != 0;
+        out.mfpr = caps & 0x0040 != 0;
+    }
+    Some(out)
+}
+
+/// The RSN element for this BSSID, out of the beacons and probe responses in
+/// the capture. None means no beacon for that bssid was in the file.
+pub fn rsn(path: &Path, bssid: &str) -> Result<Option<Rsn>, String> {
+    let pcap = read_pcap(path)?;
+    let wanted = bssid.to_ascii_lowercase();
+    for record in &pcap.records {
+        let Some(frame) = frame_body(pcap.linktype, record) else { continue };
+        if frame.len() < 24 {
+            continue;
+        }
+        let fc0 = frame[0];
+        let kind = (fc0 >> 2) & 0x03;
+        let subtype = (fc0 >> 4) & 0x0f;
+        if kind != 0 || (subtype != 8 && subtype != 5) {
+            continue;
+        }
+        if frame.len() < 22 {
+            continue;
+        }
+        let seen = format!(
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            frame[16], frame[17], frame[18], frame[19], frame[20], frame[21]
+        );
+        if seen != wanted {
+            continue;
+        }
+        if frame.len() < 36 {
+            continue;
+        }
+        let body = &frame[24 + 12..];
+        for (id, ie) in parse_ies(body) {
+            if id == 48 {
+                if let Some(parsed) = parse_rsn(ie) {
+                    return Ok(Some(parsed));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Verify {
     pub m1: u32,
@@ -393,6 +501,32 @@ mod tests {
         let _ = std::fs::remove_file(on);
         let _ = std::fs::remove_file(off);
         let _ = std::fs::remove_file(none);
+    }
+
+    #[test]
+    fn reads_the_akm_suites_out_of_the_rsn_element() {
+        // PSK only
+        let psk = [0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x02, 0x80, 0x00];
+        let parsed = parse_rsn(&psk).unwrap();
+        assert!(parsed.psk && !parsed.sae);
+        assert!(parsed.mfpc);
+        // SAE and PSK together: transition mode
+        let both = [0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x02, 0x00, 0x00, 0x0f, 0xac, 0x02, 0x00, 0x0f, 0xac, 0x08, 0x00, 0x00];
+        let parsed = parse_rsn(&both).unwrap();
+        assert!(parsed.psk && parsed.sae);
+        // 802.1X only
+        let eap = [0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x01, 0x00, 0x00];
+        let parsed = parse_rsn(&eap).unwrap();
+        assert!(parsed.eap && !parsed.psk);
+    }
+
+    #[test]
+    fn the_rsn_reader_finds_the_transition_beacon() {
+        let path = write_temp("rsn-transition", vec![beacon(false)]);
+        let found = rsn(&path, "5C:A6:E6:1B:22:0A").unwrap().unwrap();
+        assert!(found.psk && !found.sae);
+        assert!(rsn(&path, "00:11:22:33:44:55").unwrap().is_none());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

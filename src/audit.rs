@@ -115,6 +115,7 @@ mod tests {
             beacons: 0,
             clients: 0,
             pmf: crate::capture::Pmf::Off,
+            rsn: crate::capture::Rsn::default(),
         }
     }
 

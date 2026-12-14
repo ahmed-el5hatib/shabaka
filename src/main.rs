@@ -4,15 +4,18 @@
 //! attack flow screens are not wired yet.
 
 mod advice;
+mod attacks;
 mod audit;
 mod baseline;
 mod app;
 mod capture;
 mod devices;
 mod engine;
+mod enterprise;
 mod model;
 mod parse;
 mod plan;
+mod portal;
 mod session;
 mod tools;
 mod wordlist;

@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::widgets::ListState;
 
+use crate::attacks::{Rogue, Wpa3Mode, WpsAttempt, WpsMode};
 use crate::engine::{Engine, Job};
 use crate::capture::{Pmf, Verify};
+use crate::enterprise::{self, Capture};
 use crate::audit;
 use crate::baseline;
 use crate::devices::{self, Device};
@@ -30,6 +32,11 @@ pub enum Screen {
     Deauth,
     Pmkid,
     Wps,
+    Wpa3,
+    Wep,
+    Enterprise,
+    Rogue,
+    Portal,
     Wordlist,
     Builder,
     Tools,
@@ -53,7 +60,12 @@ pub const MENU: &[Entry] = &[
     Entry { key: 'h', label: "Handshake", note: "capture, then check the capture" },
     Entry { key: 'd', label: "Deauth", note: "bounded frames, own network only" },
     Entry { key: 'k', label: "PMKID", note: "no client needed" },
-    Entry { key: 'w', label: "WPS", note: "check which APs answer" },
+    Entry { key: 'w', label: "WPS", note: "check, then pixiedust or pin" },
+    Entry { key: '3', label: "WPA3", note: "SAE, transition mode, what it means" },
+    Entry { key: 'e', label: "WEP", note: "old access points, and why the key is moot" },
+    Entry { key: 'x', label: "Enterprise", note: "rogue RADIUS twin: off until confirmed" },
+    Entry { key: 'g', label: "Rogue AP", note: "lookalike names, and a portal login page" },
+    Entry { key: 'c', label: "Portal test", note: "lookalike page: who reaches it, who types" },
     Entry { key: 'l', label: "Wordlist", note: "run a list, export for hashcat" },
     Entry { key: 'b', label: "Builder", note: "download, merge, mutate, count first" },
     Entry { key: 'o', label: "Tools", note: "what is missing, and the apt line" },
@@ -74,12 +86,17 @@ pub fn shortcut(key: char) -> Option<usize> {
         'd' => 6,
         'k' => 7,
         'w' => 8,
-        'l' => 9,
-        'b' => 10,
-        'o' => 11,
-        'n' => 12,
-        'v' => 13,
-        'r' => 14,
+        '3' => 9,
+        'e' => 10,
+        'x' => 11,
+        'g' => 12,
+        'c' => 13,
+        'l' => 14,
+        'b' => 15,
+        'o' => 16,
+        'n' => 17,
+        'v' => 18,
+        'r' => 19,
         _ => return None,
     };
     Some(index)
@@ -96,11 +113,16 @@ pub fn screen_for(index: usize) -> Screen {
         6 => Screen::Deauth,
         7 => Screen::Pmkid,
         8 => Screen::Wps,
-        9 => Screen::Wordlist,
-        10 => Screen::Builder,
-        11 => Screen::Tools,
-        12 => Screen::Devices,
-        13 => Screen::Coverage,
+        9 => Screen::Wpa3,
+        10 => Screen::Wep,
+        11 => Screen::Enterprise,
+        12 => Screen::Rogue,
+        13 => Screen::Portal,
+        14 => Screen::Wordlist,
+        15 => Screen::Builder,
+        16 => Screen::Tools,
+        17 => Screen::Devices,
+        18 => Screen::Coverage,
         _ => Screen::Report,
     }
 }
@@ -182,6 +204,36 @@ impl BuilderState {
     }
 }
 
+/// The enterprise screen's own state. `armed_for` is the ssid that was typed
+/// back on this run; anything else leaves the twin off.
+pub struct EntState {
+    pub confirm: Input,
+    pub armed_for: Option<String>,
+    pub running: bool,
+    pub captures: Vec<Capture>,
+    pub tail: Vec<String>,
+    pub note: Option<String>,
+    pub crack_job: Option<Job>,
+    pub cracked: Option<String>,
+    pub conf: Option<PathBuf>,
+}
+
+impl EntState {
+    fn new() -> Self {
+        EntState {
+            confirm: Input::default(),
+            armed_for: None,
+            running: false,
+            captures: Vec::new(),
+            tail: Vec::new(),
+            note: None,
+            crack_job: None,
+            cracked: None,
+            conf: None,
+        }
+    }
+}
+
 pub struct App {
     pub probe: Probe,
     pub session: Session,
@@ -206,6 +258,29 @@ pub struct App {
     pub pmkid_note: Option<String>,
     pub wps_job: Option<Job>,
     pub wps_rows: Vec<WpsRow>,
+    pub wps_sel: usize,
+    pub wps_attack_job: Option<Job>,
+    pub wps_attempt: WpsAttempt,
+    pub wps_history: Vec<String>,
+    pub wps_won: Option<WpsAttempt>,
+    pub wps_fallback: bool,
+    pub wpa3_mode: Option<Wpa3Mode>,
+    pub wpa3_note: Option<String>,
+    pub wep_running: bool,
+    pub wep_phase: Option<String>,
+    pub wep_ivs: u64,
+    pub wep_key: Option<String>,
+    pub wep_note: Option<String>,
+    pub ent: EntState,
+    pub rogue: Vec<Rogue>,
+    pub rogue_note: Option<String>,
+    pub rogue_portal: Option<String>,
+    pub portal_armed: Option<String>,
+    pub portal_confirm: Input,
+    pub portal_running: bool,
+    pub portal_hits: Vec<crate::portal::Hit>,
+    pub portal_note: Option<String>,
+    pub portal_url: Option<String>,
     pub lists: Vec<ListEntry>,
     pub list_sel: usize,
     pub crack_job: Option<Job>,
@@ -230,6 +305,7 @@ pub struct App {
     pub pass_input: Option<Input>,
     pub coverage: Vec<(String, String, Vec<i32>)>,
     pub report_text: String,
+    pub report_scroll: usize,
     pub report_path: Option<PathBuf>,
     pub run: CaptureRun,
     pub restored: bool,
@@ -278,6 +354,29 @@ impl App {
             pmkid_note: None,
             wps_job: None,
             wps_rows: Vec::new(),
+            wps_sel: 0,
+            wps_attack_job: None,
+            wps_attempt: WpsAttempt::default(),
+            wps_history: Vec::new(),
+            wps_won: None,
+            wps_fallback: false,
+            wpa3_mode: None,
+            wpa3_note: None,
+            wep_running: false,
+            wep_phase: None,
+            wep_ivs: 0,
+            wep_key: None,
+            wep_note: None,
+            ent: EntState::new(),
+            rogue: Vec::new(),
+            rogue_note: None,
+            rogue_portal: None,
+            portal_armed: None,
+            portal_confirm: Input::default(),
+            portal_running: false,
+            portal_hits: Vec::new(),
+            portal_note: None,
+            portal_url: None,
             lists,
             list_sel: 0,
             crack_job: None,
@@ -302,6 +401,7 @@ impl App {
             pass_input: None,
             coverage: Vec::new(),
             report_text: String::new(),
+            report_scroll: 0,
             report_path: None,
             run: CaptureRun::new(),
             restored: false,
@@ -496,6 +596,11 @@ impl App {
                 true,
             );
             self.target = Some(ap);
+            self.ent.armed_for = None;
+            self.ent.note = None;
+            self.portal_armed = None;
+            self.wpa3_mode = None;
+            self.wpa3_note = None;
             self.stop_scan();
             self.message = Some("target locked, channel set".to_string());
         }
@@ -601,6 +706,336 @@ impl App {
         };
         self.log("wps", format!("wash on {iface}"), true);
         self.wps_job = Some(self.engine.wps(&iface));
+    }
+
+    // ---- the paths beyond the handshake --------------------------------
+
+    /// PixieDust first, PIN as the fallback, against one row of the wash list.
+    pub fn wps_attack(&mut self, mode: WpsMode) {
+        if self.wps_attack_job.is_some() {
+            return;
+        }
+        let row = match self.wps_rows.get(self.wps_sel).cloned() {
+            Some(row) => row,
+            None => {
+                self.message = Some("run the check first: the access point comes from the wash list".to_string());
+                return;
+            }
+        };
+        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
+            Some(i) => i,
+            None => {
+                self.message = Some("turn monitor mode on first".to_string());
+                return;
+            }
+        };
+        let channel = self
+            .aps
+            .iter()
+            .find(|a| a.bssid.eq_ignore_ascii_case(&row.bssid))
+            .map(|a| a.channel)
+            .unwrap_or(6);
+        self.wps_attempt = WpsAttempt { mode: Some(mode), locked: row.locked, ..Default::default() };
+        self.log(
+            "wps",
+            format!("{} against {} ({})", mode.label(), row.bssid, row.ssid),
+            true,
+        );
+        self.wps_attack_job = Some(self.engine.wps_attack(&iface, &row.bssid, channel, mode));
+    }
+
+    /// The RSN element out of the scan capture, which is what separates WPA3
+    /// from WPA2 and SAE-only from a transition mode.
+    pub fn read_wpa3(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => {
+                self.message = Some("pick a target first".to_string());
+                return;
+            }
+        };
+        let mode = if self.simulated() {
+            Wpa3Mode::of(&target)
+        } else {
+            let cap = self.session.path("scan/scan-01.cap");
+            match crate::capture::rsn(&cap, &target.bssid) {
+                Ok(Some(rsn)) => {
+                    let mut ap = target.clone();
+                    ap.rsn = rsn;
+                    Wpa3Mode::of(&ap)
+                }
+                Ok(None) => Wpa3Mode::of(&target),
+                Err(e) => {
+                    self.message = Some(e);
+                    Wpa3Mode::of(&target)
+                }
+            }
+        };
+        self.log(
+            "wpa3",
+            format!("{} on channel {}: {}", target.ssid, target.channel, mode.label()),
+            mode != Wpa3Mode::Unknown,
+        );
+        self.wpa3_mode = Some(mode);
+        self.wpa3_note = Some(mode.means().to_string());
+    }
+
+    pub fn start_wep(&mut self) {
+        if self.wep_running {
+            return;
+        }
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => {
+                self.message = Some("pick a target first".to_string());
+                return;
+            }
+        };
+        if !target.encryption().to_ascii_uppercase().contains("WEP") {
+            self.message = Some("this target is not WEP: that path is only for old access points".to_string());
+            return;
+        }
+        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
+            Some(i) => i,
+            None => {
+                self.message = Some("turn monitor mode on first".to_string());
+                return;
+            }
+        };
+        let dir = self.session.dir.clone();
+        match self.engine.start_wep(&iface, &target.bssid, target.channel, &dir) {
+            Ok(()) => {
+                self.wep_running = true;
+                self.wep_phase = Some("starting".to_string());
+                self.wep_ivs = 0;
+                self.wep_key = None;
+                self.wep_note = None;
+                self.log(
+                    "wep",
+                    format!("{} {} channel {}", target.ssid, target.bssid, target.channel),
+                    true,
+                );
+            }
+            Err(e) => {
+                self.log("wep", format!("could not start: {e}"), false);
+                self.message = Some(e);
+            }
+        }
+    }
+
+    pub fn stop_wep(&mut self) {
+        if self.wep_running {
+            self.engine.stop_wep();
+            self.wep_running = false;
+            self.log("wep", "stopped by hand", true);
+        }
+    }
+
+    /// The typed name has to match the target. Nothing is written and nothing
+    /// starts until it does.
+    pub fn ent_arm(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => {
+                self.message = Some("pick a target first".to_string());
+                return;
+            }
+        };
+        if enterprise::confirmation_ok(&self.ent.confirm.buf, &target.ssid) {
+            self.ent.armed_for = Some(target.ssid.clone());
+            self.ent.confirm.clear();
+            self.ent.note = Some(format!("armed for {} only, this run only", target.ssid));
+            self.log("enterprise", format!("armed for {}", target.ssid), true);
+        } else {
+            self.ent.note = Some("the name typed is not the target: nothing was armed".to_string());
+            self.ent.confirm.clear();
+        }
+    }
+
+    pub fn ent_start(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => return,
+        };
+        if self.ent.armed_for.as_deref() != Some(target.ssid.as_str()) {
+            self.message = Some("type the ssid back first: this one stays off until it is confirmed".to_string());
+            return;
+        }
+        let iface = self.mon.clone().or_else(|| self.iface.clone()).unwrap_or_default();
+        let conf = enterprise::Config::new(&target.ssid, target.channel, &iface);
+        let body = match std::fs::read_to_string("/etc/hostapd-wpe/hostapd-wpe.conf") {
+            Ok(packaged) => enterprise::rewrite(&packaged, &conf),
+            Err(_) => enterprise::template(&conf),
+        };
+        let slug: String = target
+            .ssid
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let rel = format!("enterprise/hostapd-wpe-{slug}.conf");
+        match self.session.write_text(&rel, &body) {
+            Ok(path) => {
+                self.log(
+                    "enterprise",
+                    format!("twin of {} on channel {} ({})", target.ssid, target.channel, iface),
+                    true,
+                );
+                match self.engine.start_enterprise(&path) {
+                    Ok(()) => {
+                        self.ent.running = true;
+                        self.ent.conf = Some(path);
+                        self.ent.note = Some("twin up: waiting for a client to ask for EAP".to_string());
+                    }
+                    Err(e) => {
+                        self.ent.note = Some(e.clone());
+                        self.message = Some(e);
+                    }
+                }
+            }
+            Err(e) => {
+                self.ent.note = Some(e.to_string());
+                self.message = Some(e.to_string());
+            }
+        }
+    }
+
+    pub fn ent_stop(&mut self) {
+        if self.ent.running {
+            self.engine.stop_enterprise();
+            self.ent.running = false;
+            self.ent.note = Some("twin stopped".to_string());
+            self.log("enterprise", "twin stopped", true);
+        }
+    }
+
+    pub fn ent_crack(&mut self) {
+        if self.ent.crack_job.is_some() {
+            return;
+        }
+        let capture = match self.ent.captures.last().cloned() {
+            Some(c) => c,
+            None => {
+                self.ent.note = Some("no mschapv2 exchange captured yet".to_string());
+                return;
+            }
+        };
+        let list = match self.lists.get(self.list_sel) {
+            Some(l) => l.clone(),
+            None => return,
+        };
+        self.log(
+            "enterprise",
+            format!("asleap on {} with {}", capture.username, list.label),
+            true,
+        );
+        self.ent.note = Some(format!("asleap: {} against {}", capture.username, list.label));
+        self.ent.crack_job = Some(self.engine.asleap(&capture, &list.path));
+    }
+
+    /// The awareness test stays off until the target's name is typed back,
+    /// the same gate as the enterprise twin.
+    pub fn portal_arm(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => {
+                self.message = Some("pick a target first".to_string());
+                return;
+            }
+        };
+        if enterprise::confirmation_ok(&self.portal_confirm.buf, &target.ssid) {
+            self.portal_armed = Some(target.ssid.clone());
+            self.portal_confirm.clear();
+            self.portal_note = Some(format!("armed for {} only, this run only", target.ssid));
+            self.log("portal", format!("awareness test armed for {}", target.ssid), true);
+        } else {
+            self.portal_note = Some("the name typed is not the target: nothing was armed".to_string());
+            self.portal_confirm.clear();
+        }
+    }
+
+    pub fn portal_start(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => return,
+        };
+        if self.portal_armed.as_deref() != Some(target.ssid.as_str()) {
+            self.message = Some("type the ssid back first: this one stays off until it is confirmed".to_string());
+            return;
+        }
+        let iface = self.mon.clone().or_else(|| self.iface.clone()).unwrap_or_default();
+        let dir = self.session.dir.clone();
+        self.log(
+            "portal",
+            format!("lookalike of {} on channel {}, page on port 80", target.ssid, target.channel),
+            true,
+        );
+        match self.engine.start_portal(&target.ssid, target.channel, &iface, &dir) {
+            Ok(()) => {
+                self.portal_running = true;
+                self.portal_hits.clear();
+                self.portal_note = Some("lookalike up: the page counts who reaches it".to_string());
+            }
+            Err(e) => {
+                self.portal_note = Some(e.clone());
+                self.message = Some(e);
+            }
+        }
+    }
+
+    pub fn portal_stop(&mut self) {
+        if self.portal_running {
+            self.engine.stop_portal();
+            self.portal_running = false;
+            let (devices, submissions) = crate::portal::tally(&self.portal_hits);
+            self.portal_note = Some(format!(
+                "stopped: {devices} device(s) reached the page, {submissions} typed something"
+            ));
+            self.log("portal", format!("stopped: {devices} device(s), {submissions} submission(s)"), true);
+        }
+    }
+
+    /// Detection only: lookalike names, an open twin of a secured network, and
+    /// one unauthenticated GET to this machine's own gateway to see whether it
+    /// answers with a login page.
+    pub fn run_rogue(&mut self) {
+        let mut known: Vec<String> = Vec::new();
+        if let Some(snapshot) = baseline::load() {
+            for row in snapshot.aps {
+                if !row.ssid.is_empty() && !known.contains(&row.ssid) {
+                    known.push(row.ssid);
+                }
+            }
+        }
+        for ap in &self.aps {
+            if !ap.ssid.is_empty() && !known.contains(&ap.ssid) {
+                known.push(ap.ssid.clone());
+            }
+        }
+        let found = crate::attacks::rogues(&self.aps, &known);
+        for rogue in &found {
+            self.log(
+                "rogue",
+                rogue.what.clone(),
+                rogue.severity != crate::attacks::Severity::High,
+            );
+        }
+        self.rogue_note = Some(format!("{} finding(s) in the scan", found.len()));
+        self.rogue = found;
+        let portal = if self.simulated() {
+            Some("the gateway at 192.168.1.1 answers HTTP with a login page (status 302, redirect to http://192.168.1.1/login.html) (simulated)".to_string())
+        } else {
+            match crate::attacks::default_gateway() {
+                Some(gateway) => match crate::attacks::portal_probe(&gateway) {
+                    Ok(portal) => Some(portal.summary()),
+                    Err(e) => Some(e),
+                },
+                None => Some("no default gateway: the portal check needs a network this machine is on".to_string()),
+            }
+        };
+        if let Some(note) = &portal {
+            self.log("rogue", format!("portal check: {note}"), true);
+        }
+        self.rogue_portal = portal;
     }
 
     pub fn add_generated_list(&mut self) {
@@ -874,6 +1309,31 @@ impl App {
             deauth_frames: self.deauth_frames,
             wps_count: self.wps_rows.len(),
             crack_secs: self.crack_secs,
+            wps_path: match &self.wps_won {
+                Some(a) => a.mode.map(|m| m.label().to_string()).unwrap_or_default(),
+                None => String::new(),
+            },
+            wps_secs: self.wps_won.as_ref().map(|a| a.secs).unwrap_or(0.0),
+            wps_psk: self.wps_won.as_ref().and_then(|a| a.psk.clone()),
+            wpa3: Wpa3Mode::of(&target).label().to_string(),
+            wpa3_note: {
+                let mode = Wpa3Mode::of(&target);
+                if self.wpa3_mode == Some(mode) {
+                    mode.downgrade_note().map(|n| n.to_string()).unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            },
+            wep_key: self.wep_key.clone(),
+            ent_captures: self.ent.captures.len(),
+            ent_password: self.ent.cracked.clone(),
+            rogue: self
+                .rogue
+                .iter()
+                .map(|r| format!("{}: {}", r.severity.label(), r.what))
+                .collect(),
+            portal_devices: crate::portal::tally(&self.portal_hits).0,
+            portal_submissions: crate::portal::tally(&self.portal_hits).1,
         };
         let body = report.markdown();
         match self.session.write_text("report.md", &body) {
@@ -889,6 +1349,9 @@ impl App {
     pub fn shutdown(&mut self) {
         self.stop_scan();
         self.stop_capture();
+        self.stop_wep();
+        self.ent_stop();
+        self.portal_stop();
         if self.mon.is_some() {
             self.disable_monitor();
         }
@@ -1018,6 +1481,111 @@ impl App {
                 self.wps_rows = Engine::wps_rows(job);
                 self.log("wps", format!("{} access point(s)", self.wps_rows.len()), result.is_ok());
                 self.wps_job = None;
+            }
+        }
+        let mut wps_done: Option<(String, f64)> = None;
+        if let Some(job) = self.wps_attack_job.as_mut() {
+            job.poll();
+            if job.result.is_some() {
+                wps_done = Some((job.text(), job.started.elapsed().as_secs_f64()));
+            }
+        }
+        if let Some((text, wall)) = wps_done {
+            let parsed = crate::parse::parse_reaver(&text);
+            let mut attempt = self.wps_attempt.clone();
+            attempt.secs = parsed.secs.map(|s| s as f64).unwrap_or(wall);
+            attempt.pin = parsed.pin.clone();
+            attempt.psk = parsed.psk.clone();
+            attempt.locked = parsed.locked || attempt.locked;
+            if attempt.pin.is_none() && attempt.psk.is_none() {
+                attempt.note = text
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("[!]"))
+                    .map(|l| l.trim_start_matches("[!] ").trim().to_string())
+                    .unwrap_or_else(|| "nothing came back".to_string());
+            }
+            let summary = attempt.summary();
+            let worked = attempt.worked();
+            let retry = !worked && attempt.mode == Some(WpsMode::PixieDust) && !attempt.locked;
+            self.log("wps", summary.clone(), worked);
+            self.wps_history.push(summary);
+            if worked {
+                self.wps_won = Some(attempt.clone());
+            }
+            self.wps_attempt = attempt;
+            self.wps_attack_job = None;
+            if retry {
+                self.wps_fallback = true;
+            }
+        }
+        if self.wps_fallback && self.wps_attack_job.is_none() {
+            self.wps_fallback = false;
+            self.log("wps", "pixiedust found nothing: the pin path is the fallback", true);
+            self.wps_attack(WpsMode::Pin);
+        }
+        if self.wep_running {
+            if let Some(status) = self.engine.poll_wep() {
+                self.wep_phase = Some(status.phase.clone());
+                self.wep_ivs = status.ivs;
+                if status.key.is_some() {
+                    self.wep_key = status.key.clone();
+                }
+                if status.done {
+                    self.wep_running = false;
+                    self.wep_note = Some(if status.note.is_empty() { "done".to_string() } else { status.note.clone() });
+                    let note = format!("{} IVs, key {:?}", status.ivs, status.key);
+                    let ok = status.key.is_some();
+                    self.log("wep", note, ok);
+                }
+            }
+        }
+        if self.ent.running {
+            let status = self.engine.poll_enterprise();
+            self.ent.running = status.running;
+            self.ent.tail = status.tail;
+            if !status.captures.is_empty() && status.captures.len() != self.ent.captures.len() {
+                self.log(
+                    "enterprise",
+                    format!("{} mschapv2 exchange(s) captured", status.captures.len()),
+                    true,
+                );
+                self.ent.captures = status.captures;
+            }
+            if self.ent.note.as_deref() != Some(status.note.as_str()) {
+                self.ent.note = Some(status.note);
+            }
+        }
+        if self.portal_running {
+            let status = self.engine.poll_portal();
+            self.portal_running = status.running;
+            self.portal_hits = status.hits;
+            if self.portal_url.as_deref() != Some(status.url.as_str()) {
+                self.portal_url = Some(status.url);
+            }
+            if self.portal_note.as_deref() != Some(status.note.as_str()) {
+                self.portal_note = Some(status.note);
+            }
+        }
+        let mut ent_done: Option<String> = None;
+        if let Some(job) = self.ent.crack_job.as_mut() {
+            job.poll();
+            if job.result.is_some() {
+                ent_done = Some(job.text());
+            }
+        }
+        if let Some(text) = ent_done {
+            self.ent.crack_job = None;
+            match crate::enterprise::parse_asleap(&text) {
+                Some(password) => {
+                    self.log("enterprise", format!("mschapv2 password: {password}"), true);
+                    self.ent.note = Some(format!("password: {password}"));
+                    self.ent.cracked = Some(password);
+                }
+                None => {
+                    self.log("enterprise", "asleap found no match in that list", false);
+                    self.ent.note = Some("asleap found no match in that list".to_string());
+                }
             }
         }
         if let Some(job) = self.crack_job.as_mut() {
@@ -1156,6 +1724,28 @@ impl App {
             self.screen = Screen::Menu;
             return;
         }
+        // the enterprise twin stays off until the target's name is typed back,
+        // so on that screen the keys belong to the field first
+        if self.screen == Screen::Portal && !self.portal_running && self.portal_armed.is_none() {
+            match code {
+                KeyCode::Enter => self.portal_arm(),
+                KeyCode::Backspace => self.portal_confirm.backspace(),
+                KeyCode::Char(c) => self.portal_confirm.push(c),
+                _ => {}
+            }
+            return;
+        }
+
+        if self.screen == Screen::Enterprise && !self.ent.running && self.ent.armed_for.is_none() {
+            match code {
+                KeyCode::Enter => self.ent_arm(),
+                KeyCode::Backspace => self.ent.confirm.backspace(),
+                KeyCode::Char(c) => self.ent.confirm.push(c),
+                _ => {}
+            }
+            return;
+        }
+
         if code == KeyCode::Char('q') {
             self.should_quit = true;
             return;
@@ -1275,6 +1865,53 @@ impl App {
             },
             Screen::Wps => match code {
                 KeyCode::Enter => self.run_wps(),
+                KeyCode::Up => self.wps_sel = self.move_in(self.wps_rows.len(), self.wps_sel, -1),
+                KeyCode::Down => self.wps_sel = self.move_in(self.wps_rows.len(), self.wps_sel, 1),
+                KeyCode::Char('p') => self.wps_attack(WpsMode::PixieDust),
+                KeyCode::Char('i') => self.wps_attack(WpsMode::Pin),
+                _ => {}
+            },
+            Screen::Wpa3 => match code {
+                KeyCode::Enter => self.read_wpa3(),
+                _ => {}
+            },
+            Screen::Wep => match code {
+                KeyCode::Enter => {
+                    if self.wep_running {
+                        self.stop_wep();
+                    } else {
+                        self.start_wep();
+                    }
+                }
+                _ => {}
+            },
+            Screen::Enterprise => match code {
+                KeyCode::Enter => {
+                    if self.ent.running {
+                        self.ent_stop();
+                    } else if self.ent.armed_for.is_some() {
+                        self.ent_start();
+                    } else {
+                        self.ent_arm();
+                    }
+                }
+                KeyCode::Char('c') => self.ent_crack(),
+                _ => {}
+            },
+            Screen::Rogue => match code {
+                KeyCode::Enter => self.run_rogue(),
+                _ => {}
+            },
+            Screen::Portal => match code {
+                KeyCode::Enter => {
+                    if self.portal_running {
+                        self.portal_stop();
+                    } else if self.portal_armed.is_some() {
+                        self.portal_start();
+                    } else {
+                        self.portal_arm();
+                    }
+                }
                 _ => {}
             },
             Screen::Wordlist => match code {
@@ -1381,7 +2018,17 @@ impl App {
                 _ => {}
             },
             Screen::Report => match code {
-                KeyCode::Enter | KeyCode::Char('w') => self.write_report(),
+                KeyCode::Enter | KeyCode::Char('w') => {
+                    self.write_report();
+                    self.report_scroll = 0;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.report_scroll = self.report_scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => self.report_scroll += 1,
+                KeyCode::PageDown | KeyCode::Char(' ') => self.report_scroll += 10,
+                KeyCode::PageUp => self.report_scroll = self.report_scroll.saturating_sub(10),
+                KeyCode::Char('g') => self.report_scroll = 0,
                 _ => {}
             },
             Screen::Preflight | Screen::Menu => {}

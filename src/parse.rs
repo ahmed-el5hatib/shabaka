@@ -38,6 +38,7 @@ pub fn parse_airodump_csv(text: &str) -> (Vec<Ap>, Vec<Client>) {
                     ssid: fields[13].to_string(),
                     clients: 0,
                     pmf: crate::capture::Pmf::Unknown,
+                    rsn: crate::capture::Rsn::default(),
                 });
             }
             2 if fields.len() >= 6 && is_mac(fields[0]) => {
@@ -178,6 +179,73 @@ pub fn parse_wash(text: &str) -> Vec<WpsRow> {
     rows
 }
 
+/// reaver or bully: the PIN, the passphrase, and how long it took.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Reaver {
+    pub pin: Option<String>,
+    pub psk: Option<String>,
+    pub secs: Option<u64>,
+    pub locked: bool,
+}
+
+pub fn parse_reaver(text: &str) -> Reaver {
+    let mut out = Reaver::default();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(at) = lower.find("wps pin:") {
+            out.pin = quoted(&line[at + 8..]);
+        } else if let Some(at) = lower.find("wpa psk:") {
+            out.psk = quoted(&line[at + 8..]);
+        } else if lower.contains("pin cracked in") || lower.contains("key cracked in") {
+            let digits: String = line
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            out.secs = digits.parse().ok();
+        } else if lower.contains("wps lock") || lower.contains("detected ap rate limit") {
+            out.locked = true;
+        }
+    }
+    out
+}
+
+fn quoted(rest: &str) -> Option<String> {
+    let start = rest.find('\'')?;
+    let after = &rest[start + 1..];
+    let end = after.find('\'')?;
+    let value = after[..end].trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+/// The "# IV" column of an airodump-ng CSV, summed over the access points.
+pub fn parse_ivs(csv: &str) -> u64 {
+    let mut total = 0u64;
+    let mut in_aps = false;
+    for line in csv.lines() {
+        if line.starts_with("BSSID,") {
+            in_aps = true;
+            continue;
+        }
+        if line.starts_with("Station MAC,") || line.trim().is_empty() {
+            in_aps = false;
+            continue;
+        }
+        if !in_aps {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').map(|f| f.trim()).collect();
+        if fields.len() > 10 && is_mac(fields[0]) {
+            total += fields[10].parse::<u64>().unwrap_or(0);
+        }
+    }
+    total
+}
+
 /// hcxpcapngtool: "PMKID(s) written to /x.22000: 1"
 pub fn parse_hcx(text: &str) -> (u32, u32) {
     let mut pmkid = 0;
@@ -291,5 +359,45 @@ F0:18:98:11:22:44, 2026-12-14 02:01:00, 2026-12-14 02:05:00, -60,       12, 5C:A
     fn reads_hcx_counts() {
         let text = "PMKID(s) written to /tmp/x.22000: 1\nEAPOL pairs written to /tmp/x.22000: 2\n";
         assert_eq!(parse_hcx(text), (1, 2));
+    }
+}
+
+#[cfg(test)]
+mod attack_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_wps_pin_and_passphrase_out_of_reaver() {
+        let text = "[+] Trying pin \"12345670\"\n\
+[+] WPS PIN: '12345670'\n\
+[+] WPA PSK: 'Ahmed2024'\n\
+[+] AP SSID: 'Ahmed_Home'\n\
+[+] Pin cracked in 12 seconds\n";
+        let out = parse_reaver(text);
+        assert_eq!(out.pin.as_deref(), Some("12345670"));
+        assert_eq!(out.psk.as_deref(), Some("Ahmed2024"));
+        assert_eq!(out.secs, Some(12));
+        assert!(!out.locked);
+    }
+
+    #[test]
+    fn a_locked_access_point_says_so() {
+        let text = "[!] WARNING: Detected AP rate limiting, waiting 60 seconds\n\
+[!] WPS lock detected\n";
+        let out = parse_reaver(text);
+        assert!(out.locked);
+        assert!(out.psk.is_none());
+        assert!(parse_reaver("[+] nothing here").psk.is_none());
+    }
+
+    #[test]
+    fn counts_the_ivs_in_an_airodump_csv() {
+        let csv = "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n\
+00:1D:AA:2F:8A:11, 2026-12-14 02:00:00, 2026-12-14 02:05:00,  1,  54, WEP, , , -70,      900,    20480,   0.  0.  0.  0,   9, TE-Data_2F8A, \n\
+\n\
+Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs\n\
+F0:18:98:11:22:33, 2026-12-14 02:01:00, 2026-12-14 02:05:00, -50,       42, 00:1D:AA:2F:8A:11, \n";
+        assert_eq!(parse_ivs(csv), 20480);
+        assert_eq!(parse_ivs("nothing"), 0);
     }
 }
