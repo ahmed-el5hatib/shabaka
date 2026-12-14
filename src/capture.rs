@@ -329,6 +329,11 @@ pub fn pmf(path: &Path, bssid: &str) -> Result<Pmf, String> {
         if seen != wanted {
             continue;
         }
+        // a beacon is 24 bytes of header and 12 of fixed fields before the IEs:
+        // anything shorter has no IEs, and slicing at 36 panicked on it
+        if frame.len() < 24 + 12 {
+            continue;
+        }
         let body = &frame[24 + 12..];
         for (id, ie) in parse_ies(body) {
             if id == 48 {
@@ -407,7 +412,9 @@ fn verify_in(pcap: &Pcap, bssid: &str) -> Verify {
             continue;
         }
         let fc1 = frame[1];
-        let involved = [6usize, 10, 16].iter().any(|at| {
+        // Address 1 starts at byte 4, not 6. A frame that carries the BSSID in
+        // Address 1 only was never matched, so its EAPOL was not counted.
+        let involved = [4usize, 10, 16].iter().any(|at| {
             frame.len() >= at + 6
                 && format!(
                     "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
@@ -550,7 +557,7 @@ pub mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{beacon, eapol, write_temp};
+    use super::fixtures::{beacon, eapol, radiotap, write_temp, BSSID};
     use super::*;
 
     #[test]
@@ -668,6 +675,7 @@ mod real_captures {
     //! tests say the code reads real captures correctly, which is a different
     //! claim from "the capture path works on this machine".
 
+    use super::fixtures::{radiotap, write_temp, BSSID};
     use super::*;
     use std::path::PathBuf;
 
@@ -725,5 +733,48 @@ mod real_captures {
         assert_eq!(verify.eapol, 0);
         assert!(!verify.complete());
         assert!(verify.summary().contains("no EAPOL"), "{}", verify.summary());
+    }
+
+    #[test]
+    fn an_eapol_frame_that_carries_the_bssid_only_in_address_one_is_counted() {
+        // a frame from the station to the access point puts the BSSID in
+        // Address 1, at byte 4; reading from byte 6 missed it entirely
+        let mut frame = vec![0x08, 0x01, 0x00, 0x00]; // data, toDS
+        frame.extend_from_slice(&BSSID); // addr1
+        frame.extend_from_slice(&[0xf0, 0x18, 0x98, 0x11, 0x22, 0x33]); // addr2
+        frame.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]); // addr3, not the BSSID
+        frame.extend_from_slice(&[0x00, 0x00]);
+        frame.extend_from_slice(&[0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8e]);
+        let mut eapol = vec![0x02, 0x03, 0x00, 0x5f, 0x02];
+        eapol.extend_from_slice(&0x010au16.to_be_bytes()); // M2
+        eapol.extend_from_slice(&[0x00, 0x10]);
+        eapol.extend_from_slice(&[0u8; 8]);
+        eapol.extend_from_slice(&[0x11; 32]);
+        eapol.extend_from_slice(&[0u8; 16]);
+        eapol.extend_from_slice(&[0u8; 8]);
+        eapol.extend_from_slice(&[0u8; 8]);
+        eapol.extend_from_slice(&[0u8; 16]);
+        eapol.extend_from_slice(&24u16.to_be_bytes());
+        eapol.extend_from_slice(&vec![0u8; 24]);
+        frame.extend_from_slice(&eapol);
+        let path = write_temp("addr1-only", vec![radiotap(&frame)]);
+        let seen = verify(&path, "5C:A6:E6:1B:22:0A").unwrap();
+        assert_eq!(seen.m2, 1, "the frame is for this BSSID through Address 1");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_truncated_beacon_is_skipped_instead_of_panicking() {
+        // 24 bytes of header and nothing else: no room for the fixed fields
+        let mut frame = vec![0x80, 0x00, 0x00, 0x00];
+        frame.extend_from_slice(&[0xff; 6]);
+        frame.extend_from_slice(&BSSID);
+        frame.extend_from_slice(&BSSID);
+        frame.extend_from_slice(&[0x00, 0x00]);
+        frame.extend_from_slice(&[0u8; 4]);
+        assert_eq!(frame.len(), 28);
+        let path = write_temp("short-beacon", vec![radiotap(&frame)]);
+        assert_eq!(pmf(&path, "5C:A6:E6:1B:22:0A").unwrap(), Pmf::Unknown);
+        let _ = std::fs::remove_file(path);
     }
 }

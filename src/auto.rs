@@ -22,6 +22,10 @@ pub struct Facts {
     pub handshakes: u32,
     pub cracked: bool,
     pub reported: bool,
+    /// The adapter is out of monitor mode, so a report written now can say so
+    /// truthfully. The chain used to write the report first and restore after,
+    /// which made every auto report claim the adapter was not restored.
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,11 +188,14 @@ impl Auto {
             handshakes: facts.handshakes.saturating_sub(self.baseline.handshakes),
             cracked: facts.cracked && !self.baseline.cracked,
             reported: facts.reported && !self.baseline.reported,
+            restored: facts.restored,
         };
         if !self.prepared {
             return Action::Prepare;
         }
-        if !facts.monitor_on {
+        // once the adapter has been handed back, the chain is on its way out:
+        // asking for monitor mode again would put it straight back on
+        if !facts.monitor_on && !facts.restored {
             return Action::EnableMonitor;
         }
         if facts.aps == 0 {
@@ -203,10 +210,14 @@ impl Auto {
         if self.pmkid_found {
             return if !facts.cracked {
                 Action::RunWordlist
+            } else if !facts.restored {
+                // hand the adapter back first: the report is written after it,
+                // so it can say the adapter is out of monitor mode
+                Action::Restore
             } else if !facts.reported {
                 Action::WriteReport
             } else {
-                Action::Restore
+                Action::Done
             };
         }
         if !facts.client_checked {
@@ -223,10 +234,12 @@ impl Auto {
             if facts.clients == 0 && self.wait_started.is_none() {
                 return if !self.wps_done {
                     Action::RunWps
+                } else if !facts.restored {
+                    Action::Restore
                 } else if !facts.reported {
                     Action::WriteReport
                 } else {
-                    Action::Restore
+                    Action::Done
                 };
             }
             if !facts.capturing {
@@ -236,8 +249,14 @@ impl Auto {
                 return Action::AskDeauth;
             }
             if self.waited > Duration::from_secs(120) {
-                // Nothing came. Write up what there is instead of hanging.
-                return if facts.reported { Action::Restore } else { Action::WriteReport };
+                // Nothing came. Hand the adapter back, then write up what there is.
+                return if !facts.restored {
+                    Action::Restore
+                } else if !facts.reported {
+                    Action::WriteReport
+                } else {
+                    Action::Done
+                };
             }
             return Action::WaitCapture;
         }
@@ -249,10 +268,13 @@ impl Auto {
         if !facts.cracked {
             return Action::RunWordlist;
         }
+        if !facts.restored {
+            return Action::Restore;
+        }
         if !facts.reported {
             return Action::WriteReport;
         }
-        Action::Restore
+        Action::Done
     }
 }
 
@@ -337,10 +359,14 @@ mod tests {
         assert_eq!(auto.next(&facts), Action::RunWordlist);
 
         facts.cracked = true;
+        // the adapter comes back first, so the report can say it did
+        assert_eq!(auto.next(&facts), Action::Restore);
+
+        facts.restored = true;
         assert_eq!(auto.next(&facts), Action::WriteReport);
 
         facts.reported = true;
-        assert_eq!(auto.next(&facts), Action::Restore);
+        assert_eq!(auto.next(&facts), Action::Done);
     }
 
     #[test]
@@ -365,6 +391,7 @@ mod tests {
             target_locked: true,
             clients: 0,
             capturing: true,
+            restored: true,
             ..Default::default()
         };
         auto.wps_done = false;
@@ -440,7 +467,7 @@ mod tests {
         let mut auto = picked();
         auto.deauth_asked = true;
         auto.waited = Duration::from_secs(121);
-        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, restored: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::WriteReport);
     }
 
@@ -497,6 +524,7 @@ mod tests {
             aps: 4,
             target_locked: true,
             clients: 0,
+            restored: true,
             ..Default::default()
         };
         assert_eq!(auto.next(&facts), Action::WriteReport, "no client, so no handshake to wait for");
@@ -530,8 +558,30 @@ mod tests {
             aps: 4,
             target_locked: true,
             capturing: true,
+            restored: true,
             ..Default::default()
         };
         assert_eq!(auto.next(&facts), Action::WriteReport);
+    }
+
+    #[test]
+    fn the_report_is_written_after_the_adapter_is_back_so_it_can_say_so() {
+        let mut auto = picked();
+        let facts = Facts {
+            client_checked: true,
+            monitor_on: true,
+            clients: 1,
+            aps: 4,
+            target_locked: true,
+            handshakes: 1,
+            cracked: true,
+            restored: false,
+            ..Default::default()
+        };
+        assert_eq!(auto.next(&facts), Action::Restore, "the adapter is handed back first");
+        let back = Facts { restored: true, ..facts };
+        assert_eq!(auto.next(&back), Action::WriteReport);
+        let done = Facts { reported: true, ..back };
+        assert_eq!(auto.next(&done), Action::Done);
     }
 }

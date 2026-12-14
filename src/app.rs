@@ -918,7 +918,11 @@ impl App {
         let pmf = if self.simulated() {
             target.pmf
         } else {
-            let scan_cap = self.session.path("scan/scan-01.cap");
+            let scan_cap = self
+                .engine
+                .scan_file()
+                .unwrap_or_else(|| self.session.path("scan/scan-01.csv"));
+            let scan_cap = scan_cap.with_extension("cap");
             crate::capture::pmf(&scan_cap, &target.bssid).unwrap_or(Pmf::Unknown)
         };
         if !self.simulated() {
@@ -1181,6 +1185,16 @@ impl App {
             }
         }
         self.target = Some(ap.clone());
+        // The target is set here, so LockTarget is skipped and the scan would
+        // keep hopping on the same radio while hcxdumptool tries to own it.
+        if self.scanning {
+            self.stop_scan();
+            self.log(
+                "auto",
+                "stopped the scan before the run: one radio cannot scan and capture at once".to_string(),
+                true,
+            );
+        }
         let baseline = self.auto_facts();
         self.auto.begin(&ap.ssid, &ap.bssid, baseline);
         self.auto_prompt = false;
@@ -1237,6 +1251,7 @@ impl App {
         Facts {
             monitor_on: self.mon.is_some(),
             client_checked: self.client_check_done || self.simulated(),
+            restored: self.restored || self.mon.is_none(),
             clients: usize::from(self.best_client(&self.auto.bssid).is_some()),
             scanning: self.scanning,
             aps: self.aps.len(),
@@ -1531,26 +1546,13 @@ impl App {
                 self.write_report();
                 if self.report_text.is_empty() {
                     self.auto.stop_with("the report could not be written");
+                    return;
                 }
-            }
-            AutoAction::Restore => {
-                self.stop_capture();
-                if self.mon.is_some() {
-                    self.disable_monitor();
-                }
-                // "finished" is a claim about this run. If this run captured
-                // nothing and wrote no report, it did not finish: it stopped.
+                // the run is finished only once the adapter is back and the
+                // report exists, and both have happened by now
                 let facts = self.auto_facts();
-                let handshakes_now =
-                    facts.handshakes.saturating_sub(self.auto.baseline.handshakes);
-                let reported_now = facts.reported && !self.auto.baseline.reported;
-                if !reported_now {
-                    // no report in this run: nothing was finished, so say so
-                    self.auto.stop_with("the run ended without a report written in it");
-                    self.log("auto", "stopped: the run ended without a report written in it", false);
-                    self.message =
-                        Some("auto stopped: the run ended without a report written in it".into());
-                } else {
+                let handshakes_now = facts.handshakes.saturating_sub(self.auto.baseline.handshakes);
+                if facts.restored {
                     self.auto.finish();
                     self.log(
                         "auto",
@@ -1570,11 +1572,42 @@ impl App {
                         );
                     } else {
                         self.message =
-                            Some("auto test finished, adapter back in managed mode".to_string());
+                            Some("auto finished, adapter back in managed mode".to_string());
                     }
                 }
             }
-            AutoAction::Done => {}
+            AutoAction::Restore => {
+                // Hand the adapter back first: the report is written after this
+                // and has to be able to say the adapter is out of monitor mode.
+                self.stop_capture();
+                if self.mon.is_some() {
+                    self.disable_monitor();
+                }
+                self.restored = self.mon.is_none();
+                self.log(
+                    "auto",
+                    format!(
+                        "adapter handed back: monitor mode {}",
+                        if self.restored { "off" } else { "still on" }
+                    ),
+                    self.restored,
+                );
+                if self.auto.steps.last().map(|s| s.as_str()) != Some("hand the adapter back") {
+                    self.auto.steps.push("hand the adapter back".to_string());
+                }
+            }
+            AutoAction::Done => {
+                // "finished" is a claim about this run, and it is checked here,
+                // after both the restore and the report have had their turn.
+                let facts = self.auto_facts();
+                let reported_now = facts.reported && !self.auto.baseline.reported;
+                if !reported_now {
+                    self.auto.stop_with("the run ended without a report written in it");
+                    self.log("auto", "stopped: the run ended without a report written in it", false);
+                    self.message =
+                        Some("auto stopped: the run ended without a report written in it".into());
+                }
+            }
         }
     }
 
@@ -1630,7 +1663,11 @@ impl App {
         let mode = if self.simulated() {
             Wpa3Mode::of(&target)
         } else {
-            let cap = self.session.path("scan/scan-01.cap");
+            let cap = self
+                .engine
+                .scan_file()
+                .unwrap_or_else(|| self.session.path("scan/scan-01.csv"))
+                .with_extension("cap");
             match crate::capture::rsn(&cap, &target.bssid) {
                 Ok(Some(rsn)) => {
                     let mut ap = target.clone();
@@ -1961,7 +1998,7 @@ impl App {
             Some(l) => l.clone(),
             None => return,
         };
-        let cap = self.session.path("captures/handshake-01.cap");
+        let cap = self.capture_cap();
         self.log(
             "crack",
             format!("{} ({} entries) against {}", list.label, list.entries, target.ssid),
@@ -2060,7 +2097,7 @@ impl App {
     }
 
     pub fn export_hashcat(&mut self) {
-        let cap = self.session.path("captures/handshake-01.cap");
+        let cap = self.capture_cap();
         let out = self.session.path("captures/handshake.22000");
         self.log("export", "hashcat 22000 export", true);
         self.export_note = Some("exporting".to_string());
@@ -2757,7 +2794,7 @@ impl App {
                 Action::Verify => {
                     let verify = self.verify_capture();
                     if verify.eapol == 0 {
-                        let path = self.session.path("captures/handshake-01.cap");
+                        let path = self.capture_cap();
                         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                         let trouble = if size == 0 {
                             crate::trouble::Trouble::CaptureEmpty {
@@ -3654,6 +3691,14 @@ impl App {
         }
     }
 
+    /// The capture file of the run in progress, falling back to the first
+    /// capture of the session when no capture is running.
+    fn capture_cap(&self) -> std::path::PathBuf {
+        self.engine
+            .capture_file()
+            .unwrap_or_else(|| self.session.path("captures/handshake1-01.cap"))
+    }
+
     /// What preparation may say about itself. Every line here is a fact about
     /// work that was actually started: `installed` is whether apt ran, `queued`
     /// is how many sources the downloader was given. Before this, the steps
@@ -3735,7 +3780,7 @@ impl App {
         if self.simulated() {
             return Verify { m1: 1, m2: 1, m3: 1, m4: 1, eapol: 4 };
         }
-        let cap = self.session.path("captures/handshake-01.cap");
+        let cap = self.capture_cap();
         let bssid = self.target.as_ref().map(|t| t.bssid.clone()).unwrap_or_default();
         crate::capture::verify(&cap, &bssid).unwrap_or_default()
     }

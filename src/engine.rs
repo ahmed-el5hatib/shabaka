@@ -296,6 +296,11 @@ pub struct Real {
     airodump: String,
     /// The BSSID the running capture is filtering on, for reading its file.
     capture_bssid: String,
+    /// Counts scans and captures in this session. airodump-ng writes -02, -03
+    /// when a file with its prefix already exists, while every reader here
+    /// reads -01: a second scan or capture in one session would read the
+    /// previous run's file. A prefix per run keeps -01 this run's own file.
+    run_seq: u32,
     handshakes: u32,
     packets: u64,
     wep: Option<WepRun>,
@@ -313,6 +318,7 @@ impl Real {
             last_check: None,
             airodump: "airodump-ng".to_string(),
             capture_bssid: String::new(),
+            run_seq: 0,
             handshakes: 0,
             packets: 0,
             wep: None,
@@ -331,7 +337,8 @@ impl Real {
         self.stop_scan();
         let folder = dir.join("scan");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let prefix = folder.join("scan");
+        self.run_seq += 1;
+        let prefix = folder.join(format!("scan{}", self.run_seq));
         let log = folder.join("airodump.log");
         let mut cmd = Command::new(&self.airodump);
         // As close to the bare `airodump-ng <iface>` that works on his card as
@@ -362,7 +369,8 @@ impl Real {
         self.stop_scan();
         let folder = dir.join("scan");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let prefix = folder.join("locked");
+        self.run_seq += 1;
+        let prefix = folder.join(format!("locked{}", self.run_seq));
         let log = folder.join("locked.log");
         let err = folder.join("locked.err");
         let mut cmd = Command::new(&self.airodump);
@@ -490,7 +498,8 @@ impl Real {
         if !folder.is_dir() {
             return Err(format!("the capture folder {} is not a directory", folder.display()));
         }
-        let prefix = folder.join("handshake");
+        self.run_seq += 1;
+        let prefix = folder.join(format!("handshake{}", self.run_seq));
         let log = folder.join("airodump.log");
         let err = folder.join("airodump.err");
         let mut cmd = Command::new(&self.airodump);
@@ -508,6 +517,17 @@ impl Real {
         self.packets = 0;
         self.last_check = None;
         Ok(())
+    }
+
+    /// The capture file the running capture writes, and the scan file the
+    /// running scan writes. The names carry the run number, so a second run in
+    /// one session never reads the previous run's file.
+    pub fn capture_file(&self) -> Option<PathBuf> {
+        self.capture.as_ref().map(|p| cap_path(&p.prefix))
+    }
+
+    pub fn scan_file(&self) -> Option<PathBuf> {
+        self.scan.as_ref().map(|p| csv_path(&p.prefix))
     }
 
     /// What the running capture is: its interface, its exact command line, and
@@ -975,6 +995,18 @@ impl Engine {
     pub fn capture_cmdline(&self) -> Option<String> {
         match self {
             Engine::Real(r) => r.capture_cmdline(),
+            Engine::Sim(_) => None,
+        }
+    }
+    pub fn capture_file(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Engine::Real(r) => r.capture_file(),
+            Engine::Sim(_) => None,
+        }
+    }
+    pub fn scan_file(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Engine::Real(r) => r.scan_file(),
             Engine::Sim(_) => None,
         }
     }
@@ -1827,6 +1859,34 @@ mod stub_airodump_tests {
         assert_eq!(clients[0].bssid, BSSID, "and it is on the target");
         assert_eq!(aps.len(), 1);
         assert_eq!(aps[0].clients, 1, "the scan row shows it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_scan_or_capture_in_one_session_gets_its_own_file() {
+        // airodump-ng writes -02, -03 when a file with the prefix exists, while
+        // every reader here reads -01: a second run used to read the first
+        // run's file
+        let dir = work_dir("prefix-stub");
+        let stub = stub(&dir, &crate::capture::fixtures::pcap_with(vec![]), CSV);
+        let session = dir.join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let mut real = Real::new();
+        real.set_airodump(&stub);
+        real.start_scan("lo", None, &session).unwrap();
+        let first = real.scan_file().unwrap();
+        real.stop_scan();
+        real.start_scan("lo", None, &session).unwrap();
+        let second = real.scan_file().unwrap();
+        real.stop_scan();
+        assert_ne!(first, second, "each run gets its own prefix");
+        assert!(first.to_string_lossy().contains("scan1-01.csv"), "{first:?}");
+        assert!(second.to_string_lossy().contains("scan2-01.csv"), "{second:?}");
+        real.start_capture("lo", BSSID, 11, &session).unwrap();
+        let cap = real.capture_file().unwrap();
+        real.stop_capture();
+        assert!(cap.to_string_lossy().contains("handshake"), "{cap:?}");
+        assert!(!cap.to_string_lossy().contains("handshake-01"), "the capture prefix carries the run number");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
