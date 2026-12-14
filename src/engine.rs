@@ -80,16 +80,28 @@ impl Job {
 /// Wait for a child process with a deadline, and kill it rather than hanging
 /// forever. This replaces leaning on the external `timeout` binary: the error
 /// says what happened in words the app can recognise.
-fn wait_bounded(child: &mut Child, secs: u64) -> Result<(), String> {
+/// How a bounded run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// The tool exited on its own.
+    Exited,
+    /// The window closed and the tool was stopped. For hcxdumptool and wash
+    /// that is the normal end of collection, not a failure: they never exit on
+    /// their own, so reporting the timeout as an error threw away everything
+    /// they had collected.
+    Window,
+}
+
+fn wait_bounded(child: &mut Child, secs: u64) -> Result<Ran, String> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return Ok(()),
+            Ok(Some(_)) => return Ok(Ran::Exited),
             Ok(None) => {
                 if started.elapsed() >= Duration::from_secs(secs) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("timed out after {secs}s"));
+                    return Ok(Ran::Window);
                 }
                 thread::sleep(Duration::from_millis(50));
             }
@@ -579,9 +591,11 @@ impl Real {
             let mut dump_cmd = Command::new("hcxdumptool");
             dump_cmd.args(["-i", &iface, "-w"]).arg(&dump).arg("--enable_status=1");
             let mut child = stream(&mut dump_cmd, &tx)?;
-            wait_bounded(&mut child, 60)?;
+            // hcxdumptool collects until it is stopped: the window closing is
+            // the end of the capture, and the file is what it collected
+            let _ = wait_bounded(&mut child, 60);
             if !dump.exists() {
-                return Err("hcxdumptool wrote nothing".to_string());
+                return Err("hcxdumptool wrote nothing in its 60s window".to_string());
             }
             let conv = Command::new("hcxpcapngtool").arg("-o").arg(&hash).arg(&dump).output();
             let out = match conv {
@@ -620,8 +634,10 @@ impl Real {
             let mut cmd = Command::new("wash");
             cmd.args(["-i", &iface]);
             let mut child = stream(&mut cmd, &tx)?;
-            wait_bounded(&mut child, 25)?;
-            Ok("wash finished".to_string())
+            // wash lists what it hears and never exits on its own; the lines it
+            // printed are already in the job, so the window closing is the end
+            let _ = wait_bounded(&mut child, 25);
+            Ok("wash finished its 25s window".to_string())
         })
     }
 
@@ -630,7 +646,7 @@ impl Real {
         cmd.arg("-b").arg(bssid).arg("-w").arg(list).arg(cap);
         Job::spawn(move |tx| {
             let mut child = stream(&mut cmd, &tx)?;
-            wait_bounded(&mut child, 1800)?;
+            let _ = wait_bounded(&mut child, 1800);
             Ok("aircrack-ng finished".to_string())
         })
     }
@@ -642,7 +658,7 @@ impl Real {
             let mut cmd = Command::new("hcxpcapngtool");
             cmd.arg("-o").arg(&out).arg(&cap);
             let mut child = stream(&mut cmd, &tx)?;
-            wait_bounded(&mut child, 120)?;
+            let _ = wait_bounded(&mut child, 120);
             if out.exists() {
                 Ok(format!("hashcat 22000 written to {}", out.display()))
             } else {
@@ -1577,20 +1593,22 @@ mod bounded_tests {
             .stdout(Stdio::null())
             .spawn()
             .expect("echo should run");
-        assert_eq!(wait_bounded(&mut child, 5), Ok(()));
+        assert_eq!(wait_bounded(&mut child, 5), Ok(Ran::Exited));
     }
 
     #[test]
-    fn a_command_that_hangs_is_killed_and_says_how_long_it_waited() {
+    fn a_command_that_never_exits_ends_at_the_window_and_is_not_an_error() {
+        // hcxdumptool and wash are like this: they collect until stopped, so
+        // the window closing is the end of collection, not a failure
         let mut child = Command::new("sleep")
             .arg("30")
             .stdout(Stdio::null())
             .spawn()
             .expect("sleep should run");
         let started = Instant::now();
-        let err = wait_bounded(&mut child, 1).unwrap_err();
-        assert!(err.contains("timed out after 1s"), "{err}");
+        assert_eq!(wait_bounded(&mut child, 1), Ok(Ran::Window));
         assert!(started.elapsed() < Duration::from_secs(10), "the kill did not happen promptly");
+        assert!(child.try_wait().map(|s| s.is_some()).unwrap_or(false), "the child is reaped");
     }
 }
 

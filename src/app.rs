@@ -1055,14 +1055,21 @@ impl App {
         if self.passive_stop(crate::passive::Action::Deauth) {
             return;
         }
-        let target = match self.aps.get(self.deauth_sel).cloned() {
-            Some(ap) => ap,
-            None => {
-                self.message = Some("scan first: the network is picked from the list".to_string());
+        // During a run the frames go to the run's target. Taking the row the
+        // deauth screen happens to have highlighted is how a periodic round in
+        // the wait window could knock a different network entirely, move the
+        // card to its channel, and overwrite the target.
+        let picked = self.aps.get(self.deauth_sel).cloned();
+        let target = match App::deauth_target(self.target.as_ref(), picked.as_ref(), self.auto.running) {
+            Ok(t) => t.clone(),
+            Err(why) => {
+                self.message = Some(why);
                 return;
             }
         };
-        self.target = Some(target.clone());
+        if !self.auto.running {
+            self.target = Some(target.clone());
+        }
         let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
             Some(i) => i,
             None => {
@@ -1258,33 +1265,41 @@ impl App {
             AutoAction::Prepare => {
                 if !self.auto.prepared {
                     let missing = self.probe.missing_count();
+                    let mut installed = false;
                     if self.simulated() {
                         self.auto.steps.push("(simulated) preparation: nothing installed".to_string());
                     } else if missing > 0 {
                         self.log("auto", format!("preparation: {missing} tool(s) missing, installing"), true);
                         self.apt_update_with_retry();
-                        self.install_all_now();
+                        // the set has to be filled before the install runs: the
+                        // install takes it from here, and with it empty it did
+                        // nothing while the step said the tools were installed
+                        self.install_all_pending = Some(tools::missing_packages(&self.tools));
+                        installed = self.install_all_now();
                         self.probe = crate::probe::Probe::run();
-                        self.auto.steps.push(format!(
-                            "preparation: tools installed, {} still missing",
-                            self.probe.missing_count()
-                        ));
-                    } else {
-                        self.auto.steps.push("preparation: every tool in the table is present".to_string());
                     }
-                    if !self.simulated() {
+                    let queued = if self.simulated() {
+                        0
+                    } else {
                         let root = wordlist::shared_dir();
-                        let pending = wordlist::default_set()
-                            .iter()
+                        let missing_lists: Vec<&'static wordlist::Source> = wordlist::default_set()
+                            .into_iter()
                             .filter(|l| !root.join(format!("downloads/{}.txt", l.id)).exists())
-                            .count();
-                        if pending > 0 {
-                            self.log("auto", format!("preparation: {pending} wordlist(s) missing, downloading"), true);
-                            self.download_pending_set();
-                            self.auto.steps.push(format!("preparation: {pending} wordlist(s) downloaded"));
+                            .collect();
+                        if missing_lists.is_empty() {
+                            0
                         } else {
-                            self.auto.steps.push("preparation: every wordlist is present".to_string());
+                            self.log(
+                                "auto",
+                                format!("preparation: {} wordlist(s) missing, downloading", missing_lists.len()),
+                                true,
+                            );
+                            self.builder.pending_set = Some(wordlist::fetch_plan(missing_lists));
+                            self.download_pending_set()
                         }
+                    };
+                    for line in App::prepare_steps(installed, missing, self.probe.missing_count(), queued) {
+                        self.auto.steps.push(line);
                     }
                     self.auto.prepared = true;
                 }
@@ -2123,10 +2138,12 @@ impl App {
 
     /// Enter after the question: download each source in turn, keep going when
     /// one fails, and end with a line per source saying what it is.
-    pub fn download_pending_set(&mut self) {
-        let Some(plan) = self.builder.pending_set.take() else { return };
+    /// Returns how many sources were queued. Zero means nothing was started,
+    /// and the caller may not say a wordlist was downloaded.
+    pub fn download_pending_set(&mut self) -> usize {
+        let Some(plan) = self.builder.pending_set.take() else { return 0 };
         if self.builder.job.is_some() {
-            return;
+            return 0;
         }
         let dir = wordlist::shared_dir();
         let sources: Vec<(&'static wordlist::Source, String)> = plan
@@ -2134,6 +2151,7 @@ impl App {
             .iter()
             .map(|s| (*s, format!("{}.txt", s.id)))
             .collect();
+        let queued = sources.len();
         self.builder.note = Some(format!("downloading {}", plan.size_line()));
         self.builder.fetched.clear();
         self.builder.job = Some(Job::spawn(move |tx| {
@@ -2191,6 +2209,7 @@ impl App {
             }
             Ok(summary.join("\n"))
         }));
+        queued
     }
 
     pub fn refresh_sizes(&mut self) {
@@ -2359,11 +2378,14 @@ impl App {
         );
     }
 
-    pub fn install_all_now(&mut self) {
-        let Some(packages) = self.install_all_pending.take() else { return };
+    /// Returns whether apt was actually run. The caller may only claim what
+    /// this returns, which is the bug that had the log saying the tools were
+    /// installed when nothing had been started.
+    pub fn install_all_now(&mut self) -> bool {
+        let Some(packages) = self.install_all_pending.take() else { return false };
         if packages.is_empty() {
             self.tools_note = Some("nothing to install: every tool in the list is there".to_string());
-            return;
+            return false;
         }
         self.log("tools", format!("install everything missing: {}", tools::batch_command(&packages)), true);
         match tools::install_batch(&packages) {
@@ -2381,6 +2403,7 @@ impl App {
                 self.tools_note = Some(e);
             }
         }
+        true
     }
 
     pub fn install_tool(&mut self, index: usize) {
@@ -3491,7 +3514,7 @@ impl App {
                     if self.clone_pending {
                         self.clone_seclists_now();
                     } else {
-                        self.download_pending_set();
+                        let _ = self.download_pending_set();
                     }
                 }
                 KeyCode::Esc => {
@@ -3535,7 +3558,9 @@ impl App {
                     self.install_all_pending = None;
                     self.tools_note = Some("nothing installed".to_string());
                 }
-                KeyCode::Enter if self.install_all_pending.is_some() => self.install_all_now(),
+                KeyCode::Enter if self.install_all_pending.is_some() => {
+                    self.install_all_now();
+                }
                 KeyCode::Enter => {
                     if self.tools_pending == Some(self.tools_sel) {
                         self.install_tool(self.tools_sel);
@@ -3627,6 +3652,48 @@ impl App {
             },
             Screen::Preflight | Screen::Menu => {}
         }
+    }
+
+    /// What preparation may say about itself. Every line here is a fact about
+    /// work that was actually started: `installed` is whether apt ran, `queued`
+    /// is how many sources the downloader was given. Before this, the steps
+    /// said "tools installed" and "wordlists downloaded" whether or not either
+    /// had begun.
+    pub fn prepare_steps(installed: bool, missing: usize, still_missing: usize, queued: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        if missing == 0 {
+            out.push("preparation: every tool in the table is present".to_string());
+        } else if installed {
+            out.push(format!(
+                "preparation: apt ran for {missing} missing tool(s), {still_missing} still missing"
+            ));
+        } else {
+            out.push(format!(
+                "preparation: {missing} tool(s) missing, and the install did not run"
+            ));
+        }
+        if queued > 0 {
+            out.push(format!("preparation: {queued} wordlist(s) queued, downloading now"));
+        } else {
+            out.push("preparation: no wordlist download was started".to_string());
+        }
+        out
+    }
+
+    /// Which access point the frames go to. During a run it is the run's
+    /// target, whatever the deauth screen has highlighted: a periodic round
+    /// during the wait must never knock a network the run is not about.
+    pub fn deauth_target<'a>(
+        run_target: Option<&'a crate::model::Ap>,
+        picked: Option<&'a crate::model::Ap>,
+        auto_running: bool,
+    ) -> Result<&'a crate::model::Ap, String> {
+        if auto_running {
+            return run_target.ok_or_else(|| {
+                "the run has no target, so no frames were sent".to_string()
+            });
+        }
+        picked.ok_or_else(|| "scan first: the network is picked from the list".to_string())
     }
 
     /// Clients the scan has seen on any access point with this network name.
@@ -3806,5 +3873,85 @@ mod handback_tests {
         );
         assert!(!ok);
         assert!(msg.contains("iw is not installed"), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod deauth_target_tests {
+    use super::*;
+    use crate::model::Ap;
+
+    fn ap(ssid: &str, bssid: &str) -> Ap {
+        Ap {
+            ssid: ssid.to_string(),
+            bssid: bssid.to_string(),
+            channel: 6,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn during_a_run_the_frames_go_to_the_runs_target_not_the_highlighted_row() {
+        let run = ap("Ahmed_Home", "5C:A6:E6:1B:22:0A");
+        // the deauth screen's own list, with a neighbour on the highlighted row
+        let neighbour = ap("Neighbour", "F0:9F:C2:11:22:33");
+        let chosen = App::deauth_target(Some(&run), Some(&neighbour), true)
+            .expect("a run always has its own target");
+        assert_eq!(chosen.bssid, "5C:A6:E6:1B:22:0A");
+        assert_ne!(chosen.bssid, neighbour.bssid, "a neighbour must never be the target of the run's frames");
+    }
+
+    #[test]
+    fn a_run_with_no_target_sends_nothing() {
+        let neighbour = ap("Neighbour", "F0:9F:C2:11:22:33");
+        let err = App::deauth_target(None, Some(&neighbour), true)
+            .expect_err("without a run target there is nothing to send to");
+        assert!(err.contains("no target"), "{err}");
+    }
+
+    #[test]
+    fn the_deauth_screen_still_uses_the_row_the_person_picked() {
+        let picked = ap("Neighbour", "F0:9F:C2:11:22:33");
+        let chosen = App::deauth_target(None, Some(&picked), false).unwrap();
+        assert_eq!(chosen.bssid, "F0:9F:C2:11:22:33");
+        assert!(App::deauth_target(None, None, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod prepare_steps_tests {
+    use super::*;
+
+    #[test]
+    fn preparation_never_claims_an_install_that_did_not_run() {
+        let lines = App::prepare_steps(false, 4, 4, 0);
+        assert!(
+            lines.iter().any(|l| l.contains("the install did not run")),
+            "the step has to say the install did not run: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("installed")),
+            "and it must not say anything was installed: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("no wordlist download was started")),
+            "a download that was not started cannot be reported as done: {lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("downloaded")), "{lines:?}");
+    }
+
+    #[test]
+    fn preparation_says_what_it_did_when_it_did_it() {
+        let lines = App::prepare_steps(true, 4, 1, 3);
+        assert!(lines.iter().any(|l| l.contains("apt ran for 4 missing tool(s), 1 still missing")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("3 wordlist(s) queued, downloading now")), "{lines:?}");
+    }
+
+    #[test]
+    fn preparation_with_nothing_missing_says_so_without_claiming_work() {
+        let lines = App::prepare_steps(false, 0, 0, 0);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("every tool in the table is present"));
+        assert!(lines[1].contains("no wordlist download was started"));
     }
 }
