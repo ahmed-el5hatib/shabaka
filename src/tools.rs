@@ -198,3 +198,99 @@ pub fn install(spec: &ToolSpec) -> Result<String, String> {
         Err(format!("sudo could not install it here ({tail}). run: {}", apt_command(spec)))
     }
 }
+
+/// The mirror hosts apt says it could not reach. One bad source in the list
+/// makes the whole `apt update` fail, which is what he read as "the tool is
+/// broken"; naming the host is the difference between a dead mirror and a bug.
+pub fn bad_mirrors(output: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let l = line.trim();
+        let candidate = if let Some(rest) = l.strip_prefix("Err:") {
+            rest.split_whitespace().nth(1)
+        } else if l.contains("Failed to fetch") {
+            l.split_whitespace()
+                .find(|w| w.starts_with("http://") || w.starts_with("https://"))
+        } else {
+            None
+        };
+        if let Some(url) = candidate {
+            if let Some(host) = url
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .split('/')
+                .next()
+            {
+                if !host.is_empty() && !out.iter().any(|h| h == host) {
+                    out.push(host.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Comment out every apt source line naming one of these hosts, so the rest of
+/// the update can go ahead. Returns the files that were changed.
+pub fn disable_hosts(hosts: &[String]) -> Vec<String> {
+    let mut changed = Vec::new();
+    if hosts.is_empty() {
+        return changed;
+    }
+    let mut files: Vec<PathBuf> = vec![PathBuf::from("/etc/apt/sources.list")];
+    if let Ok(entries) = std::fs::read_dir("/etc/apt/sources.list.d") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e == "list").unwrap_or(false) {
+                files.push(path);
+            }
+        }
+    }
+    for file in files {
+        let text = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let mut touched = false;
+        let mut out = String::new();
+        for line in text.lines() {
+            let hit = hosts.iter().any(|h| line.contains(h.as_str()));
+            let is_source = line.trim_start().starts_with("deb ");
+            if hit && is_source {
+                out.push('#');
+                out.push_str(line);
+                touched = true;
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        if touched && std::fs::write(&file, out).is_ok() {
+            changed.push(file.display().to_string());
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    const APT: &str = "Err:1 http://mirror1.sox.rs/kali kali-rolling InRelease\n  Could not connect to mirror1.sox.rs:80\nE: Failed to fetch http://mirror1.sox.rs/kali/dists/kali-rolling/InRelease  Connection failed\n";
+
+    #[test]
+    fn the_dead_mirror_is_named() {
+        assert_eq!(bad_mirrors(APT), vec!["mirror1.sox.rs".to_string()]);
+    }
+
+    #[test]
+    fn a_healthy_update_names_nothing() {
+        assert!(bad_mirrors("Hit:1 http://kali.download/kali kali-rolling InRelease\nReading package lists... Done\n").is_empty());
+    }
+
+    #[test]
+    fn each_host_appears_once() {
+        let twice = format!("{APT}{APT}");
+        assert_eq!(bad_mirrors(&twice).len(), 1);
+    }
+}

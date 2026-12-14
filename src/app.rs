@@ -1087,6 +1087,7 @@ impl App {
                         self.auto.steps.push("(simulated) preparation: nothing installed".to_string());
                     } else if missing > 0 {
                         self.log("auto", format!("preparation: {missing} tool(s) missing, installing"), true);
+                        self.apt_update_with_retry();
                         self.install_all_now();
                         self.probe = crate::probe::Probe::run();
                         self.auto.steps.push(format!(
@@ -1874,6 +1875,31 @@ impl App {
                     },
                     None => source.url.to_string(),
                 };
+                // if the first route fails, try the other one and record which
+                // route the bytes actually came from
+                let mut attempts: Vec<(String, String)> = vec![(url.clone(), "primary".to_string())];
+                if let Some(pin) = &source.pinned {
+                    attempts.push((source.url.to_string(), "plain url".to_string()));
+                    if let Ok(alt) = wordlist::resolve_pinned(pin.repo, pin.dir, pin.file, pin.sha) {
+                        if alt != url {
+                            attempts.push((alt, "pinned commit".to_string()));
+                        }
+                    }
+                }
+                let mut done: Option<(u64, String, String)> = None;
+                for (try_url, how) in &attempts {
+                    match wordlist::download_with_hash(try_url, &dest, source.bytes) {
+                        Ok((size, hash)) => {
+                            done = Some((size, hash, how.clone()));
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if let Some((size, hash, how)) = done {
+                    summary.push(format!("{}: {size} bytes via {how}, sha256 {hash}", source.label));
+                    continue;
+                }
                 match wordlist::download_with_hash(&url, &dest, source.bytes) {
                     Ok((size, hash)) => summary.push(format!(
                         "{}: {} sha256 {} - {}",
@@ -1996,6 +2022,65 @@ impl App {
 
     /// Enter after the question: one apt call for the set, then detection
     /// again, then a line per tool that is still missing.
+    /// apt update, dropping a dead mirror and retrying with the rest. One bad
+    /// source fails the whole update, and that is what he read as the tool
+    /// being broken. Capped at three rounds so it cannot loop.
+    fn apt_update_with_retry(&mut self) {
+        for round in 1..=3 {
+            let out = std::process::Command::new("apt-get").arg("update").output();
+            let text = match &out {
+                Ok(o) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(e) => {
+                    self.log("prepare", format!("apt update could not run: {e}"), false);
+                    return;
+                }
+            };
+            if matches!(&out, Ok(o) if o.status.success()) {
+                self.log("prepare", "apt update finished cleanly".to_string(), true);
+                return;
+            }
+            let bad = tools::bad_mirrors(&text);
+            if bad.is_empty() {
+                self.log(
+                    "prepare",
+                    "apt update failed and no single source could be identified as the cause; going on with the tools that are installed".to_string(),
+                    false,
+                );
+                return;
+            }
+            let changed = tools::disable_hosts(&bad);
+            if changed.is_empty() {
+                self.log(
+                    "prepare",
+                    format!(
+                        "apt update failed on {} and the source line could not be commented out; going on with what is installed",
+                        bad.join(", ")
+                    ),
+                    false,
+                );
+                return;
+            }
+            self.log(
+                "prepare",
+                format!(
+                    "round {round}: dropped {} (commented out in {}) and retrying the rest",
+                    bad.join(", "),
+                    changed.join(", ")
+                ),
+                true,
+            );
+        }
+        self.log(
+            "prepare",
+            "three rounds of apt update and sources are still failing: continuing with the tools already installed".to_string(),
+            false,
+        );
+    }
+
     pub fn install_all_now(&mut self) {
         let Some(packages) = self.install_all_pending.take() else { return };
         if packages.is_empty() {
