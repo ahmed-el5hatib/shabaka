@@ -275,6 +275,9 @@ pub struct App {
     pub capturing: bool,
     pub packets: u64,
     pub handshakes: u32,
+    /// Tick at which the capture was first seen with zero packets, so the
+    /// warning is said once per run rather than every tick.
+    pub capture_zero_warned: Option<u64>,
     pub deauth_frames: u32,
     pub deauth_sel: usize,
     pub deauth_job: Option<Job>,
@@ -410,6 +413,7 @@ impl App {
             capturing: false,
             packets: 0,
             handshakes: 0,
+            capture_zero_warned: None,
             deauth_frames: 64,
             deauth_sel: 0,
             deauth_job: None,
@@ -838,6 +842,17 @@ impl App {
             true,
         );
         self.run.begin(pmf, client);
+        // airodump-ng cannot run twice on one interface: the scan holds it, so
+        // the capture's own airodump dies at once and records nothing. That is
+        // what his "0 packets" was.
+        if self.scanning {
+            self.stop_scan();
+            self.log(
+                "capture",
+                "stopped the scan first: one interface cannot be captured and scanned at once".to_string(),
+                true,
+            );
+        }
         let dir = self.session.dir.clone();
         match self.engine.start_capture(&iface, &target.bssid, target.channel, &dir) {
             Ok(()) => {
@@ -2222,6 +2237,17 @@ impl App {
         }
         if self.capturing {
             let (packets, handshakes) = self.engine.poll_capture();
+            if packets == 0 && self.capture_zero_warned.is_none() {
+                self.capture_zero_warned = Some(self.ticks);
+                self.log(
+                    "capture",
+                    "the capture recorded no frames at all - the adapter was not capturing".to_string(),
+                    false,
+                );
+                self.message = Some(
+                    "the capture recorded no frames at all: the adapter was not capturing".to_string(),
+                );
+            }
             self.packets = packets;
             self.handshakes = handshakes;
             if handshakes > 0 && !self.logged_handshake {
