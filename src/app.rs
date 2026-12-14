@@ -1750,12 +1750,26 @@ impl App {
         let Some(iface) = self.monitor_for("wps", "the WPS attack") else {
             return;
         };
-        let channel = self
-            .aps
-            .iter()
-            .find(|a| a.bssid.eq_ignore_ascii_case(&row.bssid))
-            .map(|a| a.channel)
-            .unwrap_or(6);
+        // The channel comes from the wash row that was picked: wash prints it,
+        // and it is the channel the access point was actually heard on. Guessing
+        // 6 when it was not in the scan list sent reaver to the wrong channel,
+        // and the empty result read as "WPS is not exploitable".
+        let channel = if row.channel > 0 {
+            row.channel
+        } else {
+            match self.aps.iter().find(|a| a.bssid.eq_ignore_ascii_case(&row.bssid)) {
+                Some(a) => a.channel,
+                None => {
+                    let why = format!(
+                        "the channel {} was heard on is not known, so nothing was sent: run the wash check again",
+                        row.bssid
+                    );
+                    self.log("wps", why.clone(), false);
+                    self.message = Some(why);
+                    return;
+                }
+            }
+        };
         self.wps_attempt = WpsAttempt { mode: Some(mode), locked: row.locked, ..Default::default() };
         self.log(
             "wps",
@@ -4178,6 +4192,40 @@ mod monitor_guard_tests {
             "hcxdumptool was started on an interface that is not in monitor mode"
         );
         assert!(says_monitor(&app), "the reason did not name monitor mode: {:?}", app.message);
+    }
+
+    #[test]
+    fn the_wps_attack_uses_the_channel_wash_printed() {
+        let mut app = app_running();
+        app.mon = Some("wlan0mon".to_string());
+        app.wps_rows = vec![crate::model::WpsRow {
+            bssid: "5C:A6:E6:1B:22:0A".to_string(),
+            channel: 11,
+            ssid: "Ahmed".to_string(),
+            locked: false,
+            vendor: "Cisco".to_string(),
+        }];
+        app.wps_sel = 0;
+        app.wps_attack(crate::attacks::WpsMode::PixieDust);
+        assert!(app.wps_attack_job.is_some(), "the attack did not start: {:?}", app.message);
+    }
+
+    #[test]
+    fn the_wps_attack_refuses_a_row_whose_channel_nothing_knows() {
+        let mut app = app_running();
+        app.mon = Some("wlan0mon".to_string());
+        app.wps_rows = vec![crate::model::WpsRow {
+            bssid: "5C:A6:E6:1B:22:0A".to_string(),
+            channel: 0,
+            ssid: "Ahmed".to_string(),
+            locked: false,
+            vendor: "Cisco".to_string(),
+        }];
+        app.wps_sel = 0;
+        app.wps_attack(crate::attacks::WpsMode::PixieDust);
+        assert!(app.wps_attack_job.is_none(), "reaver was sent to a guessed channel");
+        let said = app.message.clone().unwrap_or_default().to_lowercase();
+        assert!(said.contains("channel"), "the reason did not name the channel: {said:?}");
     }
 
     #[test]

@@ -181,6 +181,7 @@ pub fn parse_wash(text: &str) -> Vec<WpsRow> {
             let locked = f[4].eq_ignore_ascii_case("yes") || f[4].eq_ignore_ascii_case("locked");
             rows.push(WpsRow {
                 bssid: f[0].to_string(),
+                channel: f[1].parse().unwrap_or(0),
                 ssid: f[6..].join(" "),
                 locked,
                 vendor: f[5].to_string(),

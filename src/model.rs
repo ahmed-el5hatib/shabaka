@@ -102,6 +102,9 @@ pub struct Client {
 #[derive(Clone, Debug)]
 pub struct WpsRow {
     pub bssid: String,
+    /// The channel wash printed for this access point. 0 when the line did not
+    /// carry one, which is the only case where the scan list is asked.
+    pub channel: u16,
     pub ssid: String,
     pub locked: bool,
     pub vendor: String,
