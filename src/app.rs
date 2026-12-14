@@ -1133,7 +1133,8 @@ impl App {
         let dir = self.session.dir.clone();
         self.log("pmkid", format!("hcxdumptool on {iface}"), true);
         self.pmkid_note = Some("listening".to_string());
-        self.pmkid_job = Some(self.engine.pmkid(&iface, &dir));
+        let job = self.engine.pmkid(&iface, &dir);
+        self.pmkid_job = Some(job);
     }
 
     pub fn run_wps(&mut self) {

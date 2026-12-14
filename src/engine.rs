@@ -198,6 +198,20 @@ fn cap_path(prefix: &Path) -> PathBuf {
     PathBuf::from(format!("{}-01.cap", prefix.display()))
 }
 
+/// The PMKID files for one run.
+fn pmkid_paths(folder: &Path, seq: u64) -> (PathBuf, PathBuf) {
+    (
+        folder.join(format!("pmkid{seq}.pcapng")),
+        folder.join(format!("pmkid{seq}.22000")),
+    )
+}
+
+/// Remove a file a tool is about to write, so that "the file exists" after the
+/// run is a fact about this run and not about an earlier one.
+fn clear(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
 struct ScanProc {
     child: Child,
     prefix: PathBuf,
@@ -625,13 +639,20 @@ impl Real {
         })
     }
 
-    pub fn pmkid(&self, iface: &str, dir: &Path) -> Job {
+    pub fn pmkid(&mut self, iface: &str, dir: &Path) -> Job {
         let folder = dir.join("captures");
-        let dump = folder.join("pmkid.pcapng");
-        let hash = folder.join("pmkid.22000");
+        self.run_seq += 1;
+        // the run number is in the name: a second PMKID run in one session used
+        // to read the first run's dump, so a network that produced nothing kept
+        // reporting the first network's result
+        let (dump, hash) = pmkid_paths(&folder, self.run_seq as u64);
         let iface = iface.to_string();
         Job::spawn(move |tx| {
             let _ = fs::create_dir_all(&folder);
+            // and anything left at this name from an interrupted run goes, so
+            // "the file exists" afterwards means this run wrote it
+            clear(&dump);
+            clear(&hash);
             let mut dump_cmd = Command::new("hcxdumptool");
             dump_cmd.args(["-i", &iface, "-w"]).arg(&dump).arg("--enable_status=1");
             let mut child = stream(&mut dump_cmd, &tx)?;
@@ -1091,7 +1112,7 @@ impl Engine {
             Engine::Sim(_) => None,
         }
     }
-    pub fn pmkid(&self, iface: &str, dir: &Path) -> Job {
+    pub fn pmkid(&mut self, iface: &str, dir: &Path) -> Job {
         match self {
             Engine::Real(r) => r.pmkid(iface, dir),
             Engine::Sim(s) => s.pmkid(iface, dir),
@@ -2083,5 +2104,45 @@ mod exit_status_tests {
         let real = Real::new();
         let err = run(real.crack(&missing, "5C:A6:E6:1B:22:0A", &list)).expect_err("no file");
         assert!(err.contains("no capture file"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod pmkid_file_tests {
+    //! The PMKID leg reads a file after the tool has run. That file has to be
+    //! this run's file: a fixed name means the second run in a session reports
+    //! whatever the first one collected.
+
+    use super::*;
+
+    #[test]
+    fn a_second_pmkid_run_does_not_get_the_first_runs_file() {
+        let folder = Path::new("/tmp/shabaka-pmkid-names");
+        let (dump1, hash1) = pmkid_paths(folder, 1);
+        let (dump2, hash2) = pmkid_paths(folder, 2);
+        assert_ne!(dump1, dump2, "two runs would share one dump file");
+        assert_ne!(hash1, hash2, "two runs would share one hash file");
+        assert!(
+            dump2.to_string_lossy().contains("pmkid2"),
+            "the second run's dump is not named for the second run: {}",
+            dump2.display()
+        );
+        assert!(
+            hash2.to_string_lossy().contains("pmkid2"),
+            "the second run's hash file is not named for the second run: {}",
+            hash2.display()
+        );
+    }
+
+    #[test]
+    fn a_stale_file_is_removed_before_the_tool_writes_it() {
+        let dir = std::env::temp_dir().join(format!("shabaka-clear-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("pmkid1.pcapng");
+        fs::write(&file, b"an earlier run").unwrap();
+        assert!(file.exists());
+        clear(&file);
+        assert!(!file.exists(), "a leftover file survived, so the next check would read it");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
