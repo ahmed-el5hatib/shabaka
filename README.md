@@ -64,7 +64,9 @@ Three commands, no toolchain:
 curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz
 curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz.sha256
 sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256   # 4b409e27...2bedd
-tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0 && sudo ./shabaka
+tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0
+sudo ./shabaka --probe     # what this machine can actually do, then exit
+sudo ./shabaka             # the app
 ```
 
 The binary is statically linked (musl), so it has no glibc floor: any x86_64 Linux with a 3.2 or
@@ -84,6 +86,53 @@ What it still needs at runtime:
   every row says where its claim came from, and the strongest word used is "reported working, not
   verified by me". A 2.4 GHz only card, an RT3070 for instance, will not see 5 GHz networks at all,
   and that is the card rather than the tool.
+
+### Install the tools, in one apt call
+
+Inside the app, `o` for Tools then `i` prints the whole command and runs it after one Enter:
+
+```
+sudo apt install -y aircrack-ng hcxdumptool hcxtools reaver bully hostapd-wpe asleap wifite bettercap mdk4 kismet hashcat network-manager iw rfkill
+```
+
+That is the same line the screen shows, built from the tools table, with each package named once. It
+is the app that runs it, so nothing here is a command this project invented. Check what arrived with
+`--probe`:
+
+```
+sudo ./shabaka --probe
+```
+
+### Troubleshooting
+
+**apt fails on one repository while the rest work.** The output names a mirror and says something
+like "Failed to fetch ... Connection failed" or "404", then apt gives up on the whole run.
+
+- What it is: one mirror listed in `/etc/apt/sources.list` (or a file under
+  `/etc/apt/sources.list.d/`) is down or has moved. It is not a broken network and not a missing
+  package, which is why the same command works for other people.
+- What to do: open that file, put a `#` at the start of the line naming that mirror, then
+
+```
+sudo apt update
+sudo apt install -y aircrack-ng
+```
+
+  Once it works, remove the `#` when the mirror is back, or replace that mirror with another from
+  your distribution's list.
+
+**`shabaka: command not found` after extracting.** The binary is inside the extracted folder, not on
+`PATH`. Run it by path: `sudo ./shabaka` from inside `shabaka-0.2.0/`.
+
+**"not root" in the status bar.** Monitor mode and anything that sends frames need root:
+`sudo ./shabaka`.
+
+**A 5 GHz network is missing from the scan.** Check the cards table (`u`). A 2.4 GHz only card, the
+RT3070 for instance, cannot see 5 GHz at all, and the scan will not list what the card cannot hear.
+
+None of the apt steps in this section were run in the environment this project was built in, which
+had no package manager and no card. They are the standard commands for the failures described, and
+the app prints the same install line itself before running it.
 
 ### Build from source instead
 
