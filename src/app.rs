@@ -1057,6 +1057,7 @@ impl App {
     fn auto_facts(&self) -> Facts {
         Facts {
             monitor_on: self.mon.is_some(),
+            clients: usize::from(self.best_client(&self.auto.bssid).is_some()),
             scanning: self.scanning,
             aps: self.aps.len(),
             target_locked: self.target.is_some(),
@@ -1202,6 +1203,27 @@ impl App {
             }
             AutoAction::WaitCapture => {
                 self.auto.waited += std::time::Duration::from_millis(200);
+                // A handshake exists only at the moment a client associates, so
+                // the capture has to be running while that happens, and he has
+                // to be told to make it happen.
+                if !self.auto.told_to_reconnect {
+                    self.auto.told_to_reconnect = true;
+                    self.log(
+                        "auto",
+                        "the capture is running: reconnect a device to this network now, that is when the handshake happens".to_string(),
+                        true,
+                    );
+                    self.message = Some(
+                        "capture running: reconnect a device to the network now to make the handshake"
+                            .to_string(),
+                    );
+                }
+                if self.auto.deauth_ok
+                    && self.auto.waited.as_secs() > 0
+                    && self.auto.waited.as_secs() % 30 == 0
+                {
+                    self.send_deauth();
+                }
             }
             AutoAction::RunWps => {
                 if !self.auto.wps_done {

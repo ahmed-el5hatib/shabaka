@@ -9,6 +9,9 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Facts {
     pub monitor_on: bool,
+    /// Clients seen on the target. No client means no four-way handshake can
+    /// happen, so the chain must not sit and wait for one.
+    pub clients: usize,
     pub scanning: bool,
     pub aps: usize,
     pub target_locked: bool,
@@ -80,6 +83,8 @@ pub struct Auto {
     /// The WPS check is running, and has finished, so the stage decides on its
     /// answer rather than skipping.
     pub wps_checking: bool,
+    /// The wait stage has told him to reconnect a device, once.
+    pub told_to_reconnect: bool,
     pub wps_checked: bool,
     pub wps_found: bool,
     /// Which path produced the result, for the report.
@@ -112,6 +117,7 @@ impl Auto {
         self.prepared = false;
         self.wps_done = false;
         self.wps_checking = false;
+        self.told_to_reconnect = false;
         self.wps_checked = false;
         self.wps_found = false;
         self.winner = None;
@@ -140,6 +146,7 @@ impl Auto {
         }
         let facts = &Facts {
             monitor_on: facts.monitor_on,
+            clients: facts.clients,
             scanning: facts.scanning,
             aps: facts.aps,
             target_locked: facts.target_locked,
@@ -173,13 +180,25 @@ impl Auto {
             };
         }
         if facts.handshakes == 0 {
+            // A handshake only exists when a client associates. With no client
+            // visible there is nothing to wait for, so the leg is skipped
+            // rather than sat on.
+            if facts.clients == 0 {
+                return if !self.wps_done {
+                    Action::RunWps
+                } else if !facts.reported {
+                    Action::WriteReport
+                } else {
+                    Action::Restore
+                };
+            }
             if !facts.capturing {
                 return Action::StartCapture;
             }
             if !self.deauth_asked {
                 return Action::AskDeauth;
             }
-            if self.waited > Duration::from_secs(60) {
+            if self.waited > Duration::from_secs(120) {
                 // Nothing came. Write up what there is instead of hanging.
                 return if facts.reported { Action::Restore } else { Action::WriteReport };
             }
@@ -252,6 +271,7 @@ mod tests {
         assert_eq!(auto.next(&facts), Action::EnableMonitor);
 
         facts.monitor_on = true;
+        facts.clients = 1;
         assert_eq!(auto.next(&facts), Action::StartScan);
 
         facts.scanning = true;
@@ -283,7 +303,7 @@ mod tests {
     fn pmkid_runs_before_any_capture() {
         let mut auto = picked();
         auto.pmkid_done = false;
-        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, ..Default::default() };
+        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::RunPmkid);
         auto.pmkid_done = true;
         assert_eq!(auto.next(&facts), Action::StartCapture, "nothing found, a client is there");
@@ -292,9 +312,43 @@ mod tests {
     }
 
     #[test]
+    fn no_client_means_no_waiting_for_a_handshake() {
+        let mut auto = picked();
+        let facts = Facts {
+            monitor_on: true,
+            aps: 4,
+            target_locked: true,
+            clients: 0,
+            capturing: true,
+            ..Default::default()
+        };
+        auto.wps_done = false;
+        assert_eq!(auto.next(&facts), Action::RunWps);
+        auto.wps_done = true;
+        assert_eq!(auto.next(&facts), Action::WriteReport);
+    }
+
+    #[test]
+    fn a_visible_client_gets_a_capture_and_a_wait() {
+        let facts = Facts {
+            monitor_on: true,
+            aps: 4,
+            target_locked: true,
+            clients: 1,
+            ..Default::default()
+        };
+        let mut auto = picked();
+        assert_eq!(auto.next(&facts), Action::StartCapture);
+        auto.deauth_asked = true;
+        let mut capturing = facts;
+        capturing.capturing = true;
+        assert_eq!(auto.next(&capturing), Action::WaitCapture);
+    }
+
+    #[test]
     fn the_deauth_question_is_asked_once_and_only_once() {
         let mut auto = picked();
-        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::AskDeauth);
         auto.deauth_asked = true;
         assert_eq!(auto.next(&facts), Action::WaitCapture);
@@ -306,7 +360,7 @@ mod tests {
         let mut auto = picked();
         auto.deauth_asked = true;
         auto.deauth_ok = false;
-        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::WaitCapture);
         let mut with_handshake = facts;
         with_handshake.handshakes = 1;
@@ -317,8 +371,8 @@ mod tests {
     fn a_handshake_that_never_comes_still_ends_in_a_report() {
         let mut auto = picked();
         auto.deauth_asked = true;
-        auto.waited = Duration::from_secs(61);
-        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        auto.waited = Duration::from_secs(121);
+        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::WriteReport);
     }
 
