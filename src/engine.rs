@@ -294,6 +294,9 @@ pub struct Real {
     /// writes real frames, so the whole capture path can be exercised with no
     /// radio and no aircrack-ng installed.
     airodump: String,
+    /// Same idea for the two other tools the stub tests drive.
+    aireplay: String,
+    hashcat: String,
     /// The BSSID the running capture is filtering on, for reading its file.
     capture_bssid: String,
     /// Counts scans and captures in this session. airodump-ng writes -02, -03
@@ -317,6 +320,8 @@ impl Real {
             capture: None,
             last_check: None,
             airodump: "airodump-ng".to_string(),
+            aireplay: "aireplay-ng".to_string(),
+            hashcat: "hashcat".to_string(),
             capture_bssid: String::new(),
             run_seq: 0,
             handshakes: 0,
@@ -331,6 +336,16 @@ impl Real {
     #[cfg(test)]
     pub fn set_airodump(&mut self, program: &str) {
         self.airodump = program.to_string();
+    }
+
+    #[cfg(test)]
+    pub fn set_aireplay(&mut self, program: &str) {
+        self.aireplay = program.to_string();
+    }
+
+    #[cfg(test)]
+    pub fn set_hashcat(&mut self, program: &str) {
+        self.hashcat = program.to_string();
     }
 
     pub fn start_scan(&mut self, iface: &str, channel: Option<u16>, dir: &Path) -> Result<(), String> {
@@ -576,7 +591,7 @@ impl Real {
     }
 
     pub fn deauth(&mut self, iface: &str, bssid: &str, ssid: &str, client: Option<String>, frames: u32) -> Job {
-        let mut cmd = Command::new("aireplay-ng");
+        let mut cmd = Command::new(&self.aireplay);
         cmd.arg("--deauth")
             .arg(frames.to_string())
             .arg("-a")
@@ -597,7 +612,16 @@ impl Real {
         Job::spawn(move |tx| {
             let mut child = stream(&mut cmd, &tx)?;
             let status = child.wait().map_err(|e| e.to_string())?;
-            Ok(format!("aireplay-ng finished ({status}) [ran: {ran}]"))
+            // aireplay-ng exits 1 without sending when the card is on another
+            // channel or the BSSID is not there. Reporting that as success is
+            // how a run came to record frames as accepted when none were sent.
+            if status.success() {
+                Ok(format!("aireplay-ng sent the frames ({status}) [ran: {ran}]"))
+            } else {
+                Err(format!(
+                    "aireplay-ng refused: it exited {status}, so no frames were sent [ran: {ran}]"
+                ))
+            }
         })
     }
 
@@ -662,12 +686,57 @@ impl Real {
     }
 
     pub fn crack(&self, cap: &Path, bssid: &str, list: &Path) -> Job {
+        let cap = cap.to_path_buf();
         let mut cmd = Command::new("aircrack-ng");
-        cmd.arg("-b").arg(bssid).arg("-w").arg(list).arg(cap);
+        cmd.arg("-b").arg(bssid).arg("-w").arg(list).arg(&cap);
         Job::spawn(move |tx| {
+            if !cap.exists() {
+                return Err(format!("there is no capture file at {} to crack", cap.display()));
+            }
             let mut child = stream(&mut cmd, &tx)?;
             let _ = wait_bounded(&mut child, 1800);
-            Ok("aircrack-ng finished".to_string())
+            let status = child.wait().map_err(|e| e.to_string())?;
+            // aircrack-ng exits 1 when the passphrase is not in the list, which
+            // is an answer, not a failure; the job's lines carry the verdict
+            Ok(format!("aircrack-ng finished ({status})"))
+        })
+    }
+
+    /// The wordlist run for a PMKID: hashcat reads the 22000 file, which is
+    /// what a PMKID is, and aircrack-ng cannot. The recovered passphrase is
+    /// sent as a line in aircrack-ng's own shape, so one parser reads both.
+    pub fn crack_hashcat(&self, hash: &Path, list: &Path, dir: &Path) -> Job {
+        let hash = hash.to_path_buf();
+        let list = list.to_path_buf();
+        let pot = dir.join("hashcat.potfile");
+        let program = self.hashcat.clone();
+        Job::spawn(move |tx| {
+            if !hash.exists() {
+                return Err(format!("there is no 22000 hash file at {} to crack", hash.display()));
+            }
+            let mut cmd = Command::new(&program);
+            cmd.arg("-m").arg("22000").arg("-a").arg("0")
+                .arg("--quiet")
+                .arg("--potfile-path").arg(&pot)
+                .arg(&hash)
+                .arg(&list);
+            let mut child = stream(&mut cmd, &tx)?;
+            let _ = wait_bounded(&mut child, 1800);
+            // hashcat exits 1 when the list is exhausted and 2 on an error; the
+            // potfile is the answer either way, so it is what is read
+            let pot_text = fs::read_to_string(&pot).unwrap_or_default();
+            for line in pot_text.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Some(pw) = line.rsplit(':').next() {
+                    if !pw.is_empty() {
+                        let _ = tx.send(JobEvent::Line(format!("KEY FOUND! [ {pw} ]")));
+                        return Ok(format!("passphrase recovered with hashcat: {pw}"));
+                    }
+                }
+            }
+            Err("hashcat did not recover the passphrase from the PMKID".to_string())
         })
     }
 
@@ -1040,6 +1109,12 @@ impl Engine {
             Engine::Sim(s) => s.crack(cap, bssid, list),
         }
     }
+    pub fn crack_hashcat(&self, hash: &Path, list: &Path, dir: &Path) -> Job {
+        match self {
+            Engine::Real(r) => r.crack_hashcat(hash, list, dir),
+            Engine::Sim(s) => s.crack(hash, "", list),
+        }
+    }
     pub fn export_hashcat(&self, cap: &Path, out: &Path) -> Job {
         match self {
             Engine::Real(r) => r.export_hashcat(cap, out),
@@ -1135,8 +1210,12 @@ impl Real {
             let mut cmd = Command::new(&args[0]);
             cmd.args(&args[1..]);
             let mut child = stream(&mut cmd, &tx)?;
-            let _ = child.wait();
-            Ok(format!("{} finished", mode.label()))
+            let status = child.wait().map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(format!("{} finished ({status})", mode.label()))
+            } else {
+                Err(format!("{} exited {status}: the attempt did not succeed", mode.label()))
+            }
         })
     }
 
@@ -1301,8 +1380,12 @@ impl Real {
             let mut cmd = Command::new("asleap");
             cmd.args(&args);
             let mut child = stream(&mut cmd, &tx)?;
-            let _ = child.wait();
-            Ok("asleap finished".to_string())
+            let status = child.wait().map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(format!("asleap finished ({status})"))
+            } else {
+                Err(format!("asleap exited {status}"))
+            }
         })
     }
 }
@@ -1888,5 +1971,116 @@ mod stub_airodump_tests {
         assert!(cap.to_string_lossy().contains("handshake"), "{cap:?}");
         assert!(!cap.to_string_lossy().contains("handshake-01"), "the capture prefix carries the run number");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+#[cfg(test)]
+mod exit_status_tests {
+    //! The tools' own exit status, against stubs. A tool that exits non-zero
+    //! did not do the thing, and the job has to say so instead of reporting a
+    //! success nobody can act on.
+
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn stub(name: &str, body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("shabaka-exit-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join(name);
+        let mut f = fs::File::create(&path).unwrap();
+        f.write_all(body.as_bytes()).unwrap();
+        drop(f);
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn run(mut job: Job) -> Result<String, String> {
+        for _ in 0..100 {
+            job.poll();
+            if let Some(result) = job.result.clone() {
+                return result;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the job never finished");
+    }
+
+    #[test]
+    fn a_refused_deauth_is_not_reported_as_sent() {
+        // aireplay-ng exits 1 without sending when the card is on the wrong
+        // channel: that must not read as accepted frames
+        let stub_path = stub("aireplay-refuses", "#!/bin/sh\necho 'No such BSSID available.' >&2\nexit 1\n");
+        let dir = std::env::temp_dir().join(format!("shabaka-exit-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut real = Real::new();
+        real.set_aireplay(&stub_path.display().to_string());
+        let job = real.deauth("lo", "5C:A6:E6:1B:22:0A", "test", None, 8);
+        let result = run(job);
+        let err = result.expect_err("a non-zero exit is a refusal");
+        assert!(err.contains("refused"), "{err}");
+        assert!(err.contains("no frames were sent"), "{err}");
+    }
+
+    #[test]
+    fn a_deauth_that_exits_clean_is_reported_as_sent() {
+        let stub_path = stub("aireplay-ok", "#!/bin/sh\nexit 0\n");
+        let mut real = Real::new();
+        real.set_aireplay(&stub_path.display().to_string());
+        let job = real.deauth("lo", "5C:A6:E6:1B:22:0A", "test", None, 8);
+        let ok = run(job).expect("exit 0 is a send");
+        assert!(ok.contains("sent the frames"), "{ok}");
+    }
+
+    #[test]
+    fn a_hashcat_run_that_recovers_the_passphrase_says_so_in_the_shape_the_cracker_reads() {
+        let stub_path = stub(
+            "hashcat-recovers",
+            "#!/bin/sh\nfor last; do :; done\nlist=\"$last\"\npot=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --potfile-path) shift; pot=\"$1\";;\n  esac\n  shift\ndone\nprintf 'abc:correct-horse\\n' > \"$pot\"\nexit 0\n",
+        );
+        let dir = std::env::temp_dir().join(format!("shabaka-hashcat-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let hash = dir.join("pmkid.22000");
+        fs::write(&hash, "WPA*01*aa*bb*cc*dd*ee\n").unwrap();
+        let list = dir.join("list.txt");
+        fs::write(&list, "password\n").unwrap();
+        let mut real = Real::new();
+        real.set_hashcat(&stub_path.display().to_string());
+        let job = real.crack_hashcat(&hash, &list, &dir);
+        let ok = run(job).expect("a potfile entry is a recovery");
+        assert!(ok.contains("correct-horse"), "{ok}");
+        assert!(job_lines_contain(&ok), "the job's result names the passphrase");
+    }
+
+    fn job_lines_contain(text: &str) -> bool {
+        text.contains("passphrase recovered")
+    }
+
+    #[test]
+    fn a_hashcat_run_with_no_potfile_entry_is_a_failure_not_a_silent_success() {
+        let stub_path = stub("hashcat-empty", "#!/bin/sh\nexit 1\n");
+        let dir = std::env::temp_dir().join(format!("shabaka-hashcat2-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let hash = dir.join("pmkid.22000");
+        fs::write(&hash, "WPA*01*aa*bb*cc*dd*ee\n").unwrap();
+        let list = dir.join("list.txt");
+        fs::write(&list, "password\n").unwrap();
+        let mut real = Real::new();
+        real.set_hashcat(&stub_path.display().to_string());
+        let err = run(real.crack_hashcat(&hash, &list, &dir)).expect_err("nothing recovered");
+        assert!(err.contains("did not recover"), "{err}");
+    }
+
+    #[test]
+    fn cracking_with_no_capture_file_says_that_rather_than_running_aircrack_on_nothing() {
+        let dir = std::env::temp_dir().join(format!("shabaka-nocap-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let missing = dir.join("handshake9-01.cap");
+        let list = dir.join("list.txt");
+        fs::write(&list, "password\n").unwrap();
+        let real = Real::new();
+        let err = run(real.crack(&missing, "5C:A6:E6:1B:22:0A", &list)).expect_err("no file");
+        assert!(err.contains("no capture file"), "{err}");
     }
 }

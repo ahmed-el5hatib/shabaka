@@ -1148,6 +1148,31 @@ impl App {
 
     /// One pick, then the chain runs itself. The target comes from the scanned
     /// list, the same way the deauth screen picks one.
+    /// Everything a run owns, back to zero. A second run in one session used
+    /// to inherit the first run's handshakes, report and PMKID verdict, which
+    /// made it hang or report the previous network's result.
+    fn reset_run_state(&mut self) {
+        self.handshakes = 0;
+        self.packets = 0;
+        self.found = None;
+        self.crack_note = None;
+        self.crack_secs = 0.0;
+        self.report_text.clear();
+        self.report_path = None;
+        self.pmkid_verified = false;
+        self.pmkid_note = None;
+        self.deauth_note = None;
+        self.client_check = None;
+        self.client_check_done = false;
+        self.client_check_note = None;
+        self.stations_seen = 0;
+        self.wps_rows.clear();
+        self.capture_zero_warned = None;
+        self.auto.steps.clear();
+        self.auto.wait_verdict = None;
+        self.auto.no_frames_told = false;
+    }
+
     pub fn auto_start(&mut self) {
         let ap = match self.aps.get(self.auto_sel).cloned() {
             Some(ap) => ap,
@@ -1184,6 +1209,7 @@ impl App {
                 self.iface = Some(name);
             }
         }
+        self.reset_run_state();
         self.target = Some(ap.clone());
         // The target is set here, so LockTarget is skipped and the scan would
         // keep hopping on the same radio while hcxdumptool tries to own it.
@@ -1990,24 +2016,44 @@ impl App {
                 return;
             }
         };
-        if self.handshakes == 0 && self.pmkid_job.is_none() {
-            self.message = Some("no handshake captured yet".to_string());
-            return;
-        }
         let list = match self.lists.get(self.list_sel) {
             Some(l) => l.clone(),
             None => return,
         };
-        let cap = self.capture_cap();
-        self.log(
-            "crack",
-            format!("{} ({} entries) against {}", list.label, list.entries, target.ssid),
-            true,
-        );
+        // A PMKID is a 22000 hash, not a capture: aircrack-ng cannot read it,
+        // and the old code pointed aircrack-ng at handshake-01.cap, which does
+        // not exist on that path at all.
+        let pmkid_file = self.session.path("captures/pmkid.22000");
+        let use_pmkid = self.pmkid_verified && pmkid_file.exists() && self.handshakes == 0;
+        if self.handshakes == 0 && !use_pmkid {
+            self.message = Some(
+                "no handshake and no PMKID to run the list against: capture one first".to_string(),
+            );
+            return;
+        }
         self.found = None;
         self.crack_secs = 0.0;
         self.crack_note = Some("running".to_string());
-        self.crack_job = Some(self.engine.crack(&cap, &target.bssid, &list.path));
+        if use_pmkid {
+            self.log(
+                "crack",
+                format!(
+                    "{} ({} entries) against the PMKID with hashcat -m 22000",
+                    list.label, list.entries
+                ),
+                true,
+            );
+            let dir = self.session.dir.clone();
+            self.crack_job = Some(self.engine.crack_hashcat(&pmkid_file, &list.path, &dir));
+        } else {
+            let cap = self.capture_cap();
+            self.log(
+                "crack",
+                format!("{} ({} entries) against {}", list.label, list.entries, target.ssid),
+                true,
+            );
+            self.crack_job = Some(self.engine.crack(&cap, &target.bssid, &list.path));
+        }
     }
 
     /// What 'y' puts on the clipboard for the screen he is on: the recovered
