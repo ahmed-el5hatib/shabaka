@@ -40,18 +40,9 @@ const SHADE: [Color; 7] = [
 ];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    paint(frame);
     let area = frame.area();
-    frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(7),
-            Constraint::Length(3),
-            Constraint::Min(6),
-            Constraint::Length(1),
-        ])
-        .split(area);
+    let rows = frame_rows(area);
 
     draw_banner(frame, rows[0]);
     draw_subtitle(frame, rows[1], app);
@@ -89,6 +80,60 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help_open {
         draw_help(frame, area, app);
     }
+}
+
+/// The last `max` steps, each said once. The chain and the app both push the
+/// same line in places, so the panel used to show the same line twice, one on
+/// top of the other.
+fn visible_steps(steps: &[String], max: usize) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for step in steps.iter().rev() {
+        if kept.iter().any(|k| k == step) {
+            continue;
+        }
+        kept.push(step.clone());
+        if kept.len() == max {
+            break;
+        }
+    }
+    kept.reverse();
+    kept
+}
+
+/// The four bands of the screen: banner, subtitle, the screen itself, status.
+///
+/// A terminal shorter than the sum of the fixed bands used to make the layout
+/// hand out overlapping rects, which is how header and status text ended up
+/// drawn on top of the panel. The banner gives up its rows first, then the
+/// subtitle, so every band stays inside the terminal and none of them overlap.
+fn frame_rows(area: Rect) -> Vec<Rect> {
+    let banner = 7.min(area.height.saturating_sub(1));
+    let left = area.height.saturating_sub(banner);
+    let subtitle = 3.min(left.saturating_sub(1));
+    let left = left.saturating_sub(subtitle);
+    let status = 1.min(left);
+    let middle = left.saturating_sub(status);
+    Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(banner),
+            Constraint::Length(subtitle),
+            Constraint::Length(middle),
+            Constraint::Length(status),
+        ])
+        .split(area)
+        .to_vec()
+}
+
+/// Every draw starts from a clean frame. The background block only sets the
+/// style of its cells and leaves whatever symbols were already there, so text
+/// from the previous frame stayed visible underneath the new one: that is the
+/// garbled screen, with header and status text drawn over the panel and old
+/// progress lines showing through.
+fn paint(frame: &mut Frame) {
+    let area = frame.area();
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
@@ -1825,7 +1870,7 @@ fn draw_auto(frame: &mut Frame, area: Rect, app: &App) {
     if app.auto.steps.is_empty() {
         lower.push(Line::from(Span::styled("  nothing started yet", Style::new().fg(DIM))));
     }
-    for step in app.auto.steps.iter().rev().take(8).rev() {
+    for step in visible_steps(&app.auto.steps, 8) {
         lower.push(Line::from(Span::styled(format!("  · {step}"), Style::new().fg(INK))));
     }
     if app.auto.running && !app.auto_prompt {
@@ -1834,4 +1879,249 @@ fn draw_auto(frame: &mut Frame, area: Rect, app: &App) {
     }
     frame
         .render_widget(Paragraph::new(lower).block(panel(" progress ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn render(terminal: &mut Terminal<TestBackend>, text: &str) {
+        terminal
+            .draw(|f| {
+                paint(f);
+                let area = f.area();
+                f.render_widget(Paragraph::new(text), area);
+            })
+            .unwrap();
+    }
+
+    fn screen(terminal: &Terminal<TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn a_second_frame_does_not_leave_the_first_frames_text_behind() {
+        // the first frame fills the screen, the second draws one small panel:
+        // the cells the second frame does not touch are where stale text used
+        // to survive, which is what the garbled screen was
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        render(&mut terminal, "a long line that fills the whole width of the screen");
+        terminal
+            .draw(|f| {
+                paint(f);
+                let small = Rect { x: 0, y: 0, width: 5, height: 1 };
+                f.render_widget(Paragraph::new("short"), small);
+            })
+            .unwrap();
+        let text = screen(&terminal);
+        assert!(
+            !text.contains("long line"),
+            "the previous frame's text survived into the next frame: {text:?}"
+        );
+        assert!(text.contains("short"), "{text:?}");
+    }
+
+    #[test]
+    fn nothing_is_drawn_outside_the_rect_a_widget_was_given() {
+        let mut terminal = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        terminal
+            .draw(|f| {
+                paint(f);
+                let inner = Rect { x: 2, y: 1, width: 6, height: 1 };
+                f.render_widget(Paragraph::new("inside"), inner);
+            })
+            .unwrap();
+        let text = screen(&terminal);
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows[0].trim(), "", "row 0 is above the widget: {:?}", rows[0]);
+        assert_eq!(rows[2].trim(), "", "row 2 is below the widget: {:?}", rows[2]);
+        assert_eq!(rows[3].trim(), "", "row 3 is below the widget: {:?}", rows[3]);
+        assert!(rows[1].contains("inside"), "{:?}", rows[1]);
+    }
+
+    #[test]
+    fn the_whole_screen_is_painted_even_when_nothing_is_drawn_on_it() {
+        let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
+        terminal.draw(|f| paint(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                assert_eq!(buffer[(x, y)].symbol(), " ", "cell {x},{y} was not cleared");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod frame_rows_tests {
+    use super::*;
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+    }
+
+    #[test]
+    fn the_bands_never_overlap_and_never_leave_the_terminal() {
+        for height in 4..40u16 {
+            let area = Rect { x: 0, y: 0, width: 100, height };
+            let rows = frame_rows(area);
+            assert_eq!(rows.len(), 4);
+            for (i, row) in rows.iter().enumerate() {
+                assert!(
+                    row.y as u32 + row.height as u32 <= area.height as u32,
+                    "band {i} runs past the bottom at height {height}: {row:?}"
+                );
+                for (j, other) in rows.iter().enumerate() {
+                    if i != j {
+                        assert!(
+                            !overlaps(*row, *other),
+                            "bands {i} and {j} overlap at height {height}: {row:?} {other:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tall_terminal_keeps_the_full_banner() {
+        let rows = frame_rows(Rect { x: 0, y: 0, width: 100, height: 40 });
+        assert_eq!(rows[0].height, 7);
+        assert_eq!(rows[1].height, 3);
+        assert_eq!(rows[3].height, 1);
+        assert_eq!(rows[2].height, 29);
+    }
+}
+
+#[cfg(test)]
+mod visible_steps_tests {
+    use super::*;
+
+    fn s(text: &str) -> String {
+        text.to_string()
+    }
+
+    #[test]
+    fn a_line_the_chain_said_twice_is_shown_once() {
+        let steps = vec![s("start the capture"), s("waiting for a handshake"), s("start the capture")];
+        let shown = visible_steps(&steps, 8);
+        assert_eq!(shown, vec![s("waiting for a handshake"), s("start the capture")]);
+    }
+
+    #[test]
+    fn the_newest_lines_are_kept_and_they_stay_in_order() {
+        let steps: Vec<String> = (1..=12).map(|i| format!("step {i}")).collect();
+        let shown = visible_steps(&steps, 8);
+        assert_eq!(shown.first().map(String::as_str), Some("step 5"));
+        assert_eq!(shown.last().map(String::as_str), Some("step 12"));
+        assert_eq!(shown.len(), 8);
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    //! The whole screen, drawn into a fixed buffer, inspected as a person
+    //! would see it: the bands keep to themselves, nothing is drawn twice, and
+    //! a second draw leaves nothing of the first behind.
+
+    use super::*;
+    use crate::engine::Engine;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn app_running() -> crate::app::App {
+        let probe = crate::probe::Probe::run();
+        let session = crate::session::Session::new("simulated").unwrap();
+        let engine = Engine::new(true);
+        let mut app = crate::app::App::new(probe, session, engine);
+        app.iface = Some("wlan0".to_string());
+        app.screen = Screen::Auto;
+        app.start_scan();
+        for _ in 0..40 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if !app.aps.is_empty() {
+                break;
+            }
+        }
+        app.auto_sel = 0;
+        app.auto_start();
+        for _ in 0..80 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        app
+    }
+
+    fn rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        let mut out = Vec::new();
+        for y in 0..buffer.area.height {
+            let mut line = String::new();
+            for x in 0..buffer.area.width {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            out.push(line);
+        }
+        out
+    }
+
+    #[test]
+    fn the_auto_screen_draws_each_band_in_its_own_rows_and_never_twice() {
+        let mut app = app_running();
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let rows = rows(&terminal);
+
+        assert!(rows[23].contains("capture running") || rows[23].contains("frame(s) recorded"),
+            "the status line is not on the last row: {:?}", rows[23]);
+        assert!(!rows[..23].iter().any(|r| r.contains("frame(s) recorded")),
+            "status text was drawn over a panel: {rows:?}");
+        let step_lines = rows.iter().filter(|r| r.contains("· (simulated) preparation")).count();
+        assert!(step_lines <= 1, "a progress line was drawn {step_lines} times: {rows:?}");
+        let version_lines = rows.iter().filter(|r| r.contains("v0.3.4")).count();
+        assert_eq!(version_lines, 1, "the version line appears {version_lines} times");
+    }
+
+    #[test]
+    fn a_short_terminal_still_has_its_bands_in_order() {
+        let mut app = app_running();
+        for height in [10u16, 14, 18] {
+            let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
+            terminal.draw(|f| draw(f, &mut app)).unwrap();
+            let rows = rows(&terminal);
+            assert_eq!(rows.len(), height as usize);
+            assert!(
+                !rows[..rows.len() - 1].iter().any(|r| r.contains("frame(s) recorded")),
+                "status text escaped its row at height {height}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_draw_leaves_nothing_of_the_first_behind() {
+        let mut app = app_running();
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let first = rows(&terminal).join("\n");
+        // the message is app state, not a leftover: clear it with the screen
+        app.message = None;
+        app.screen = Screen::Menu;
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let second = rows(&terminal).join("\n");
+        assert_ne!(first, second, "the screen did not change");
+        assert!(!second.contains("auto test"), "the previous screen's panel survived: {second}");
+        assert!(!second.contains("frame(s) recorded"), "the previous frame's status line survived: {second}");
+        assert!(!second.contains("(simulated) preparation"), "a progress line survived: {second}");
+    }
 }

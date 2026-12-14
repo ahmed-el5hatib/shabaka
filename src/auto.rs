@@ -106,6 +106,10 @@ pub struct Auto {
     pub wait_verdict: Option<String>,
     /// The zero-packet line has been said, so it is not repeated every tick.
     pub no_frames_told: bool,
+    /// The handshake window was skipped for want of a client, and the reason
+    /// has been said. Without it the screen jumped from "start the capture"
+    /// to WPS with nothing explaining why no countdown appeared.
+    pub skip_told: bool,
     pub wps_checked: bool,
     pub wps_found: bool,
     /// Which path produced the result, for the report.

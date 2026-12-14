@@ -1495,10 +1495,12 @@ impl App {
                     self.auto.last_deauth_round = Some(secs);
                     self.send_deauth();
                 }
-                // show the window, so a person can act inside it
+                // show the window, so a person can act inside it, and the
+                // frames recorded so far, read from the capture file itself
                 let left = 120u64.saturating_sub(secs);
+                let (frames, _) = self.engine.poll_capture();
                 self.message = Some(format!(
-                    "capture running: reconnect a device now. waiting {secs}s of 120s, {left}s left"
+                    "capture running: reconnect a device now. waiting {secs}s of 120s, {left}s left, {frames} frame(s) recorded"
                 ));
                 // an empty capture is diagnosable before the window ends: say
                 // what the radio is doing and what airodump-ng itself said
@@ -1523,7 +1525,13 @@ impl App {
                 if secs >= 120 && self.auto.wait_verdict.is_none() {
                     let (packets, _) = self.engine.poll_capture();
                     let verdict = if packets == 0 {
-                        "the capture recorded no frames at all during the wait: the adapter was not capturing".to_string()
+                        let command = self
+                            .engine
+                            .capture_cmdline()
+                            .unwrap_or_else(|| "airodump-ng (its command line was not recorded)".to_string());
+                        format!(
+                            "the capture recorded no frames at all during the wait: the adapter was not capturing. it ran: {command}"
+                        )
                     } else {
                         format!("the capture recorded {packets} packets and no EAPOL in them: the client did not re-associate inside the window")
                     };
@@ -1533,6 +1541,29 @@ impl App {
                 }
             }
             AutoAction::RunWps => {
+                // the window never opened: say which of the two it was, so the
+                // missing countdown is never a guess
+                if !self.auto.skip_told && self.auto.wait_started.is_none() && !self.simulated() {
+                    self.auto.skip_told = true;
+                    let clients = self
+                        .engine
+                        .clients()
+                        .iter()
+                        .filter(|c| c.bssid.eq_ignore_ascii_case(&self.auto.bssid))
+                        .count();
+                    let channel = self.target.as_ref().map(|t| t.channel).unwrap_or(0);
+                    let line = if clients == 0 {
+                        format!(
+                            "handshake: the locked check on channel {channel} saw no client, so there was nothing to wait for and the two-minute window did not open"
+                        )
+                    } else {
+                        format!(
+                            "handshake: the window was skipped with {clients} client(s) visible on channel {channel}"
+                        )
+                    };
+                    self.log("auto", line.clone(), false);
+                    self.auto.steps.push(line);
+                }
                 if !self.auto.wps_done {
                     // The scan does not carry a WPS flag, so the stage asks the
                     // access point itself with wash and decides on that answer.
