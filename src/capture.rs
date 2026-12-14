@@ -672,6 +672,15 @@ mod real_captures {
     }
 
     #[test]
+    fn a_real_sae_beacon_reads_as_sae_and_not_as_psk() {
+        let rsn = rsn(&fixture("wpa3-psk.pcap"), "02:00:00:00:00:00")
+            .expect("the capture should read")
+            .expect("the beacon carries an RSN element");
+        assert!(rsn.sae, "AKM 00-0f-ac-08 is SAE: {rsn:?}");
+        assert!(!rsn.psk, "this beacon lists SAE only, no PSK AKM: {rsn:?}");
+    }
+
+    #[test]
     fn a_capture_with_no_handshake_says_so_instead_of_guessing() {
         // the WEP capture holds no EAPOL at all, so the answer must be empty
         let verify = verify(&fixture("wep_64_ptw_01.cap"), LINKSYS).expect("the capture should read");

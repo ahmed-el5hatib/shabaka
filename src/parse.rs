@@ -255,6 +255,27 @@ pub fn parse_hcx(text: &str) -> (u32, u32) {
 }
 
 #[cfg(test)]
+mod pmkid_fixture_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_published_22000_pmkid_line_is_counted() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pmkid-example.hc22000");
+        let text = std::fs::read_to_string(&path).expect("the fixture should read");
+        assert_eq!(parse_pmkid_file(&text), 1, "one WPA*01 line is one PMKID");
+        assert!(text.contains("hashcat-essid") || text.contains("686173686361742d6573736964"));
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_pmkid_is_not_counted() {
+        let text = "WPA*02*deadbeef*aa*bb*cc*dd*ee*ff\nnot a hash line\n";
+        assert_eq!(parse_pmkid_file(text), 0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
