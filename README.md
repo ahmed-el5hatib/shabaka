@@ -56,24 +56,53 @@ It also covers the paths a passphrase capture does not reach: WPS with pixiedust
 posture and its transition mode, WEP for the access points that still answer it, and
 WPA2-Enterprise, where there is no shared passphrase to capture at all.
 
-## Requirements
+## Install
 
-- Kali or Debian (tested code paths; see "what has not been proven" below).
-- A wireless adapter that supports **monitor mode and injection**.
-- Root.
-- The aircrack-ng suite. The Tools screen shows what is missing and the exact `apt` line; it
-  installs nothing without you typing `yes`.
-- Optional, used when present: `hcxdumptool` + `hcxtools` (PMKID, hashcat 22000 export),
-  `reaver`/`wash`/`bully` (WPS), `hostapd-wpe` + `asleap` (enterprise), `hashcat`, `nmcli`.
-  The portal test needs `hostapd` and nothing else.
+Three commands, no toolchain:
 
-## Install and build
+```
+curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz
+sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256   # 4b409e27...2bedd
+tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0
+sudo ./shabaka
+```
+
+The binary is statically linked (musl), so it has no glibc floor: any x86_64 Linux with a 3.2 or
+newer kernel. The tarball holds the binary, this README and an `INSTALL.txt`. The `.sha256` file is
+on the same release page.
+
+What it still needs at runtime:
+
+- **Root**, for monitor mode and for anything that sends frames.
+- **The aircrack-ng suite**: `airmon-ng`, `airodump-ng`, `aireplay-ng`, `aircrack-ng`. In the app,
+  `o` for Tools then `i` prints the whole `sudo apt install -y ...` line and installs everything
+  missing in one apt call.
+- **Optional, used when present**: `hcxdumptool` + `hcxtools` (PMKID, hashcat 22000 export),
+  `reaver`/`wash`/`bully` (WPS), `hostapd-wpe` + `asleap` (enterprise), `hashcat`, `nmcli`. The
+  portal test needs `hostapd` and nothing else.
+- **A wireless adapter that does monitor mode and injection.** `u` in the app is the cards table:
+  every row says where its claim came from, and the strongest word used is "reported working, not
+  verified by me". A 2.4 GHz only card, an RT3070 for instance, will not see 5 GHz networks at all,
+  and that is the card rather than the tool.
+
+### Build from source instead
+
+For anyone who wants it, or wants to change something:
 
 ```
 git clone https://github.com/ahmed-el5hatib/shabaka
 cd shabaka
 cargo build --release
 sudo ./target/release/shabaka
+```
+
+That build links against the glibc on the machine that builds it, so a binary built on a newer
+distribution will not start on an older one. The release binary is built for
+`x86_64-unknown-linux-musl`, which is what makes it static; that needs the musl target:
+
+```
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --target x86_64-unknown-linux-musl
 ```
 
 Flags:
@@ -86,12 +115,13 @@ Flags:
 --help     usage
 ```
 
-Tests: `cargo test --release` (61 unit tests and 2 process tests, the two process tests
-kill a real process to prove the panic hook and the SIGTERM path restore the adapter: airodump CSV, aircrack output, wash, reaver, iw
-parsers, pcap reader, PMF and RSN readers, four-way handshake classification, capture strategy
-decisions, WPS path order, WPA3 posture, WEP IV counting, hostapd-wpe config rewrite and log
-parsing, portal page and hit tally, rogue access point detection, wordlist builder, baseline
-diff, evil-twin detection, candidate check, device flags).
+Tests: `cargo test --release`. The suite covers the airodump CSV, aircrack output, wash and reaver
+parsers, the pcap reader, the PMF and RSN readers, four-way handshake classification, the capture
+strategy, the auto strategy, WPS path order, WPA3 posture, WEP IV counting, hostapd-wpe config
+rewrite and log parsing, the portal page and hit tally, rogue access point detection, the wordlist
+builder, baseline diff, evil-twin detection, candidate check and device flags, plus the parsers run
+over the real captures in `tests/fixtures/`. Two of the tests kill a real process to prove the panic
+hook and the SIGTERM path restore the adapter.
 
 ## First run, step by step
 
