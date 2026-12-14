@@ -1233,17 +1233,20 @@ struct EntProc {
 }
 
 /// The monitor interface's own address, which fake auth has to carry.
-fn our_mac(iface: &str) -> String {
+fn our_mac(iface: &str) -> Option<String> {
     let base = iface.trim_end_matches("mon");
     for name in [iface, base] {
         if let Ok(text) = fs::read_to_string(format!("/sys/class/net/{name}/address")) {
             let mac = text.trim().to_ascii_uppercase();
             if mac.len() == 17 {
-                return mac;
+                return Some(mac);
             }
         }
     }
-    "00:11:22:33:44:55".to_string()
+    // No made-up address. fake auth and arp replay have to carry the card's own
+    // MAC: with anything else the access point ignores them, and the screen went
+    // on saying "fake auth, arp replay, collecting IVs".
+    None
 }
 
 impl Real {
@@ -1296,7 +1299,14 @@ impl Real {
             .stderr(Stdio::from(handle2))
             .stdin(Stdio::null());
         let cap = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
-        let mac = our_mac(iface);
+        let mac = match our_mac(iface) {
+            Some(mac) => mac,
+            None => {
+                return Err(format!(
+                    "the hardware address of {iface} cannot be read, and fake auth and arp replay must carry it, so nothing was started"
+                ))
+            }
+        };
         // Each injection child gets its own stderr file. A card on the wrong
         // channel, or an access point with no client to replay, is a refusal
         // aireplay-ng prints and then exits; discarding it left the run at
@@ -2212,5 +2222,19 @@ mod wep_note_tests {
     fn a_recovered_key_is_still_just_a_recovered_key() {
         let err = err_file("something harmless\n");
         assert_eq!(wep_note(&Some("abc12345".to_string()), true, &[err]), "key recovered");
+    }
+}
+
+#[cfg(test)]
+mod our_mac_tests {
+    use super::*;
+
+    #[test]
+    fn an_interface_whose_address_cannot_be_read_has_no_mac() {
+        assert_eq!(
+            our_mac("no-such-radio0"),
+            None,
+            "a made-up address would go into fake auth and arp replay"
+        );
     }
 }
