@@ -564,6 +564,42 @@ impl App {
                     Err(e) => self.explain_failure("network-manager", &e.to_string()),
                 }
             }
+            // Releasing the adapter from NetworkManager is not enough: the
+            // daemons keep running and put the card back into managed mode
+            // seconds after the monitor interface appears. airmon-ng's own
+            // advice is check kill, so that is what runs first.
+            let holders = crate::probe::managers();
+            if !holders.is_empty() {
+                self.log(
+                    "monitor",
+                    format!(
+                        "{} is holding the adapter: running airmon-ng check kill (the machine's own network connection will drop)",
+                        holders.join(", ")
+                    ),
+                    true,
+                );
+                match std::process::Command::new("airmon-ng").args(["check", "kill"]).output() {
+                    Ok(o) if o.status.success() => self.log(
+                        "monitor",
+                        "airmon-ng check kill: the holders above are stopped, and the machine's own wifi connection is now down".to_string(),
+                        true,
+                    ),
+                    Ok(o) => {
+                        let text = format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&o.stdout),
+                            String::from_utf8_lossy(&o.stderr)
+                        );
+                        let tail: String = text.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
+                        self.log(
+                            "monitor",
+                            format!("airmon-ng check kill did not succeed: {tail}"),
+                            false,
+                        );
+                    }
+                    Err(e) => self.explain_failure("monitor", &e.to_string()),
+                }
+            }
             match std::process::Command::new("airmon-ng").args(["start", &iface]).output() {
                 Ok(o) => {
                     let text = format!(
