@@ -547,6 +547,27 @@ impl App {
         let mon = if simulated { format!("{iface}mon") } else { iface.clone() };
         self.log("monitor", format!("enable on {iface}"), true);
         if !simulated {
+            // airmon-ng renames the adapter on rt2800usb, so the normal state
+            // on Kali is that a monitor interface already exists and the card
+            // is no longer there under its old name. Use it rather than
+            // trying to build a second one from a monitor interface.
+            if let Some(existing) = crate::probe::existing_monitor() {
+                self.log(
+                    "monitor",
+                    format!("{iface} is already in monitor mode as {existing}, using it"),
+                    true,
+                );
+                self.mon = Some(existing.clone());
+                self.message = Some(format!("using the existing monitor interface {existing}"));
+                safety::arm(safety::Restore {
+                    mon: self.mon.clone(),
+                    iface: self.iface.clone(),
+                    nm_released: self.nm_released,
+                    simulated: self.simulated(),
+                    log: Some(self.session.log_path()),
+                });
+                return;
+            }
             if let Some(path) = crate::probe::which("nmcli") {
                 let out = std::process::Command::new(path)
                     .args(["device", "set", &iface, "managed", "no"])
@@ -2561,6 +2582,16 @@ impl App {
                     if let Some((name, cannot_inject)) = picked {
                         self.iface = Some(name.clone());
                         self.log("adapter", format!("selected {}", name), true);
+                        if !self.simulated() && crate::probe::interface_state(&name).is_monitor() {
+                            self.log(
+                                "adapter",
+                                format!("{name} is already a monitor interface, so monitor mode is on"),
+                                true,
+                            );
+                            self.mon = Some(name.clone());
+                            self.message = Some(format!("{name} is already in monitor mode"));
+                            return;
+                        }
                         if cannot_inject {
                             let better = self
                                 .probe

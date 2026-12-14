@@ -382,6 +382,55 @@ pub fn parse_iw_dev(text: &str, want: &str) -> InterfaceState {
     InterfaceState::Missing
 }
 
+/// Every interface `iw dev` reports, with its type. Empty when iw is absent.
+pub fn interfaces() -> Vec<(String, InterfaceState)> {
+    let iw = match which("iw") {
+        Some(p) => p,
+        None => return Vec::new(),
+    };
+    let output = match Command::new(iw).arg("dev").output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(_) => return Vec::new(),
+    };
+    parse_iw_dev_all(&output)
+}
+
+pub fn parse_iw_dev_all(text: &str) -> Vec<(String, InterfaceState)> {
+    let mut out = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Interface ") {
+            current = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("type ") {
+            if let Some(name) = current.take() {
+                let kind = rest.trim();
+                let state = if kind == "monitor" {
+                    InterfaceState::Monitor
+                } else if kind == "managed" {
+                    InterfaceState::Managed
+                } else {
+                    InterfaceState::Other(kind.to_string())
+                };
+                out.push((name, state));
+            }
+        }
+    }
+    out
+}
+
+/// A monitor interface that already exists, so it can be used instead of
+/// creating another one. airmon-ng renames the adapter on rt2800usb, which is
+/// the normal state on Kali after it has run.
+pub fn existing_monitor() -> Option<String> {
+    interfaces()
+        .into_iter()
+        .find(|(_, state)| state.is_monitor())
+        .map(|(name, _)| name)
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
@@ -489,5 +538,19 @@ mod interface_tests {
     #[test]
     fn the_missing_answer_says_what_it_means() {
         assert_eq!(InterfaceState::Missing.label(), "does not exist");
+    }
+}
+
+#[cfg(test)]
+mod all_interfaces_tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_monitor_interface_is_seen_as_one() {
+        let text = "phy#1\n\tInterface wlan1mon\n\t\tifindex 10\n\t\ttype monitor\n\t\tchannel 6\nphy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype managed\n";
+        let all = parse_iw_dev_all(text);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], ("wlan1mon".to_string(), InterfaceState::Monitor));
+        assert_eq!(all[1], ("wlan0".to_string(), InterfaceState::Managed));
     }
 }

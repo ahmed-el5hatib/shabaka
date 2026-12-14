@@ -109,11 +109,16 @@ pub fn parse_airmon_start(text: &str) -> Option<String> {
                 let cleaned = token.trim_matches(|c: char| matches!(c, ',' | '.' | ':' | ')' | '('));
                 if cleaned.contains(']') {
                     let name = cleaned.rsplit(']').next().unwrap_or("");
-                    if !name.is_empty() && name != "mode" {
+                    // a bare number is an index, not an interface name: his
+                    // screen showed "monitor interface 10"
+                    if !name.is_empty() && name != "mode" && !name.chars().all(|c| c.is_ascii_digit()) {
                         found = Some(name.to_string());
                         break;
                     }
-                } else if cleaned.starts_with("wlan") && cleaned.len() > 4 {
+                } else if cleaned.starts_with("wlan")
+                    && cleaned.len() > 4
+                    && !cleaned.chars().all(|c| c.is_ascii_digit())
+                {
                     found = Some(cleaned.to_string());
                     break;
                 }

@@ -252,7 +252,12 @@ impl Real {
         let prefix = folder.join("scan");
         let log = folder.join("airodump.log");
         let mut cmd = Command::new("airodump-ng");
-        cmd.arg("-i").arg(iface).arg("-w").arg(&prefix).args(["--output-format", "csv,pcap", "--write-interval", "1"]);
+        // As close to the bare `airodump-ng <iface>` that works on his card as
+        // the CSV parse needs: the interface positionally, one write prefix,
+        // one output format. No band argument at all, because a 2.4 GHz only
+        // card refuses what a dual-band one accepts, and no -i/--write-interval
+        // that the bare command does not use.
+        cmd.arg("-w").arg(&prefix).args(["--output-format", "csv,pcap"]).arg(iface);
         if let Some(ch) = channel {
             cmd.arg("-c").arg(ch.to_string());
         }
@@ -325,15 +330,14 @@ impl Real {
         let prefix = folder.join("handshake");
         let log = folder.join("airodump.log");
         let mut cmd = Command::new("airodump-ng");
-        cmd.arg("-i")
-            .arg(iface)
-            .arg("-w")
+        cmd.arg("-w")
             .arg(&prefix)
-            .args(["--output-format", "csv,pcap", "--write-interval", "1"])
+            .args(["--output-format", "csv,pcap"])
             .arg("--bssid")
             .arg(bssid)
             .arg("-c")
-            .arg(channel.to_string());
+            .arg(channel.to_string())
+            .arg(iface);
         let err = folder.join("airodump.err");
         let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
         let handle2 = fs::File::create(&err).map_err(|e| e.to_string())?;
