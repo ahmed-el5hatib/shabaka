@@ -1774,7 +1774,7 @@ fn draw_auto(frame: &mut Frame, area: Rect, app: &App) {
             lines.push(kv("encryption", ap.encryption(), INK));
         }
         None => lines.push(Line::from(Span::styled(
-            "no networks yet: scan first, then come back here",
+            "no networks yet: press enter and the run starts monitor mode and the scan for you",
             Style::new().fg(BAD),
         ))),
     }

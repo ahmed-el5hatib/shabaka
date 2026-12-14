@@ -877,7 +877,29 @@ impl App {
         let ap = match self.aps.get(self.auto_sel).cloned() {
             Some(ap) => ap,
             None => {
-                self.message = Some("scan first: the network is picked from the list".to_string());
+                // Cold start: the auto run does the work it says it does
+                // rather than sending the user to the manual steps first.
+                if auto_need(self.aps.is_empty(), self.mon.is_some(), self.scanning)
+                    == AutoNeed::Monitor
+                {
+                    self.log("auto", "cold start: putting the adapter in monitor mode".to_string(), true);
+                    self.enable_monitor();
+                    if self.mon.is_none() {
+                        self.message = Some(
+                            "auto could not put the adapter in monitor mode: the monitor screen says why"
+                                .to_string(),
+                        );
+                        return;
+                    }
+                }
+                if !self.scanning && self.aps.is_empty() {
+                    self.log("auto", "cold start: scanning for networks".to_string(), true);
+                    self.start_scan();
+                }
+                self.message = Some(
+                    "auto is scanning: pick your network from the list, then enter and the rest runs on its own"
+                        .to_string(),
+                );
                 return;
             }
         };
@@ -2976,4 +2998,53 @@ fn write_private(path: &std::path::Path, body: &str) -> std::io::Result<()> {
     perms.set_mode(0o600);
     std::fs::set_permissions(path, perms)?;
     Ok(())
+}
+
+/// What an auto run still has to do before it can start on a network. Pressing
+/// the auto key from a cold start has to bring up monitor mode and the scan
+/// itself; sending the user to do that by hand is the manual path with a
+/// different name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoNeed {
+    /// No monitor interface yet.
+    Monitor,
+    /// Monitor mode is on, but nothing has been scanned.
+    Scan,
+    /// Both done: a network can be picked.
+    Ready,
+}
+
+pub fn auto_need(no_networks: bool, have_monitor: bool, scanning: bool) -> AutoNeed {
+    if !have_monitor {
+        AutoNeed::Monitor
+    } else if no_networks && !scanning {
+        AutoNeed::Scan
+    } else {
+        AutoNeed::Ready
+    }
+}
+
+#[cfg(test)]
+mod auto_cold_start_tests {
+    use super::*;
+
+    #[test]
+    fn the_auto_run_starts_from_cold_with_monitor_mode() {
+        assert_eq!(auto_need(true, false, false), AutoNeed::Monitor);
+    }
+
+    #[test]
+    fn with_monitor_mode_on_it_starts_the_scan_itself() {
+        assert_eq!(auto_need(true, true, false), AutoNeed::Scan);
+    }
+
+    #[test]
+    fn a_running_scan_is_not_started_twice() {
+        assert_eq!(auto_need(true, true, true), AutoNeed::Ready);
+    }
+
+    #[test]
+    fn networks_on_screen_mean_the_run_can_begin() {
+        assert_eq!(auto_need(false, true, false), AutoNeed::Ready);
+    }
 }
