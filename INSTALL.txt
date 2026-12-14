@@ -2,69 +2,35 @@ shabaka 0.3.0 - install, in the order a person needs it
 Generated from the Install section of README.md; edit that, not this.
 
 
-No Rust toolchain needed. Two parts: get the binary, then install the tools it drives. Every
-command below is meant to be copied in the order it appears, into one terminal, from a fresh shell.
+No Rust toolchain needed: the release binary is static. Five commands, in this order, from a fresh
+shell. Each one starts with `cd`, so it also works pasted into a new terminal on its own. The
+release is [v0.3.0](https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.3.0).
 
-1. Get the prebuilt binary
+1. Download and extract
 
-The binary is on the release page for this version:
+mkdir -p ~/shabaka && cd ~/shabaka && curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz && tar xzf shabaka-0.3.0-x86_64-linux.tar.gz
 
-    https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.3.0
+That leaves `~/shabaka/shabaka-0.3.0/` holding the binary `shabaka`, this README, and `INSTALL.txt`
+(these same steps as plain text). It is built for `x86_64-unknown-linux-musl`, so it is statically
+linked and has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer kernel.
 
-It is built from this repository at the `v0.3.0` tag with the `x86_64-unknown-linux-musl` target,
-so it is statically linked and has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer
-kernel. The release carries two files, the tarball and its `.sha256`.
+2. Verify the checksum
 
-mkdir -p ~/shabaka && cd ~/shabaka
-curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz
-curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz.sha256
-sha256sum -c shabaka-0.3.0-x86_64-linux.tar.gz.sha256
-tar xzf shabaka-0.3.0-x86_64-linux.tar.gz
-cd shabaka-0.3.0
+cd ~/shabaka && curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz.sha256 && sha256sum -c shabaka-0.3.0-x86_64-linux.tar.gz.sha256
 
-`sha256sum -c` must print:
+It must print:
 
 shabaka-0.3.0-x86_64-linux.tar.gz: OK
 
-If it prints `FAILED`, the download is truncated or was replaced. Delete both files, download them
-again, and do not run the binary.
+If it prints `FAILED`, the download is truncated or was replaced. Delete both files, run the two
+commands again, and do not run the binary.
 
-That folder now holds `shabaka`, this README, and `INSTALL.txt` (these same steps as plain text).
-The binary is not on `PATH`; run it by path from inside that folder.
+3. See what this machine has
 
-Updating
-
-./shabaka --update
-
-or `u` on the tools screen. It asks GitHub for the latest release, and when that release is newer
-it downloads the tarball, checks it against the published `.sha256`, and only then replaces the
-binary: the new one is written beside the old one and renamed into place, so a failed download, a
-wrong checksum or a full disk leaves the build you were running untouched. When the checksums
-differ it refuses and prints both. It needs no `sudo` when the binary sits in a folder you own, and
-it says so plainly, with the command to run, when it does. It prints the version it moved from and
-to. The running copy keeps running the old build; the next start is the new one.
-
-The version is in the header of every screen, so which build is running is never a question.
-
-What it still needs at runtime:
-
-- Root, for monitor mode and for anything that sends frames.
-- The aircrack-ng suite: `airmon-ng`, `airodump-ng`, `aireplay-ng`, `aircrack-ng`. Step 3
-  installs them.
-- Optional, used when present: `hcxdumptool` + `hcxtools` (PMKID, hashcat 22000 export),
-  `reaver`/`wash`/`bully` (WPS), `hostapd-wpe` + `asleap` (enterprise), `hashcat`, `nmcli`. The
-  portal test needs `hostapd` and nothing else.
-- A wireless adapter that does monitor mode and injection. `u` in the app is the cards table:
-  every row says where its claim came from, and the strongest word used is "reported working, not
-  verified by me". A 2.4 GHz only card, an RT3070 for instance, will not see 5 GHz networks at all,
-  and that is the card rather than the tool.
-
-2. See what this machine is missing
-
-sudo ./shabaka --probe
+cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --probe
 
 `--probe` prints the environment report and exits. This is the real output from a machine with no
-wireless card and none of the tools installed, captured without `sudo`:
+wireless card and none of the tools installed:
 
 shabaka 0.3.0 preflight
 kernel: 7.3.4
@@ -89,18 +55,44 @@ notes
   - no capabilities in this process, so monitor mode and raw capture cannot start
   - missing tools: airmon-ng, airodump-ng, aireplay-ng, aircrack-ng, iw, rfkill
 
-A good answer on a Kali machine with a card plugged in has all four of these:
+A good answer on a machine with a card plugged in has all four of these:
 
 - an adapter listed under `adapters`, with its driver, its chipset and `monitor mode: supported`;
 - the four aircrack-ng tools under `toolchain` with a path beside each, not `missing`;
 - `root=true` under `privileges` (that is what `sudo` buys);
 - a `notes` list with nothing in it naming a missing tool.
 
-Run the same command again after step 3. The `missing` lines are exactly what step 3 fixes, so
-before-and-after is a real check rather than a guess.
+Run the same command again after "The aircrack-ng tools" below. The `missing` lines are exactly what
+that step fixes, so before-and-after is a real check rather than a guess.
 
-3. Install the tools
+4. Start it
 
+cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka
+
+Preflight is the first screen. It should show `[ ok ]` on adapter, monitor mode, toolchain and
+privileges. The header shows the version you are running. "First run, step by step" below walks the
+rest of the flow, screen by screen.
+
+To walk every screen with no radio at all, each step marked simulated:
+
+cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --sim
+
+5. Update it later
+
+cd ~/shabaka/shabaka-0.3.0 && ./shabaka --update
+
+It asks GitHub for the latest release, and when that release is newer it downloads the tarball,
+checks it against the published `.sha256`, and only then replaces the binary: the new one is written
+beside the old one and renamed into place, so a failed download, a wrong checksum or a full disk
+leaves the build you were running untouched. When the checksums differ it refuses and prints both.
+It needs no `sudo` when the binary sits in a folder you own, and it says so plainly, with the
+command to run, when it does. It prints the version it moved from and to. The copy that is running
+keeps running the old build; the next start is the new one. The same check is `u` on the tools
+screen.
+
+The aircrack-ng tools
+
+The binary runs without them and tells you what is missing; it cannot touch a radio without them.
 One apt call installs every package in the tools table, each named once:
 
 sudo apt update
@@ -117,9 +109,9 @@ sudo apt install -y aircrack-ng
 
 Then check what arrived:
 
-sudo ./shabaka --probe
+cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --probe
 
-4. Troubleshooting
+Troubleshooting
 
 apt fails on one repository while the rest work. The output names a mirror and says something
 like "Failed to fetch ... Connection failed" or "404", then apt gives up on the whole run.
@@ -137,10 +129,10 @@ sudo apt install -y aircrack-ng
   line you can comment out.
 
 `shabaka: command not found` after extracting. The binary is inside the extracted folder, not on
-`PATH`. Run it by path: `sudo ./shabaka` from inside `~/shabaka/shabaka-0.3.0/`.
+`PATH`. Run it by path: `cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka`.
 
 "not root" in the status bar. Monitor mode and anything that sends frames need root:
-`sudo ./shabaka`.
+`cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka`.
 
 `Error opening terminal`, or the screen stays blank when it is run from a script. It is a
 full-screen terminal app and needs a real TTY. Run it in a terminal window, not through a pipe or a
@@ -152,17 +144,6 @@ RT3070 for instance, cannot see 5 GHz at all, and the scan will not list what th
 The apt commands in this section were not run in the environment this project was built in, which
 had no package manager and no wireless card. They are the standard commands for the failures
 described, and the app prints the same install line itself before running it.
-
-5. Start it
-
-sudo ./shabaka
-
-Preflight is the first screen. It should show `[ ok ]` on adapter, monitor mode, toolchain and
-privileges. "First run, step by step" below walks the rest of the flow, screen by screen.
-
-To walk every screen with no radio at all, each step marked simulated:
-
-sudo ./shabaka --sim
 
 Build from source instead
 
