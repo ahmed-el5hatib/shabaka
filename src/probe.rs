@@ -314,6 +314,74 @@ fn read_monitor_support(phy: &str) -> Monitor {
     Monitor::NotSupported
 }
 
+/// What an interface actually is, read from the system. This is the check that
+/// was missing: the monitor screen printed the name it intended to create and
+/// never asked whether it existed, so a failed airmon-ng run looked like
+/// success and every scan afterwards failed on an interface that was not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterfaceState {
+    Missing,
+    Monitor,
+    Managed,
+    Other(String),
+    Unknown(String),
+}
+
+impl InterfaceState {
+    pub fn label(&self) -> String {
+        match self {
+            InterfaceState::Missing => "does not exist".to_string(),
+            InterfaceState::Monitor => "monitor".to_string(),
+            InterfaceState::Managed => "managed".to_string(),
+            InterfaceState::Other(t) => format!("type {t}"),
+            InterfaceState::Unknown(why) => format!("unknown ({why})"),
+        }
+    }
+
+    pub fn is_monitor(&self) -> bool {
+        matches!(self, InterfaceState::Monitor)
+    }
+}
+
+/// Ask `iw dev` what this interface is. No `iw`, no answer: say so rather than
+/// guess.
+pub fn interface_state(name: &str) -> InterfaceState {
+    let iw = match which("iw") {
+        Some(p) => p,
+        None => return InterfaceState::Unknown("iw is not installed".to_string()),
+    };
+    let output = match Command::new(iw).arg("dev").output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(e) => return InterfaceState::Unknown(format!("iw failed: {e}")),
+    };
+    parse_iw_dev(&output, name)
+}
+
+/// Read `iw dev` output: an `Interface <name>` block, then its `type <t>`.
+pub fn parse_iw_dev(text: &str, want: &str) -> InterfaceState {
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Interface ") {
+            current = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("type ") {
+            if current.as_deref() == Some(want) {
+                let kind = rest.trim().to_string();
+                return if kind == "monitor" {
+                    InterfaceState::Monitor
+                } else if kind == "managed" {
+                    InterfaceState::Managed
+                } else {
+                    InterfaceState::Other(kind)
+                };
+            }
+        }
+    }
+    InterfaceState::Missing
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
@@ -391,5 +459,35 @@ mod tests {
         assert!(joined.contains("recommended adapter: wlan1"), "{joined}");
         assert!(joined.contains("wlan0 cannot inject frames"), "{joined}");
         assert!(!joined.contains("recommended adapter: wlan0"), "{joined}");
+    }
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    const IW_DEV: &str = "phy#1\n\tInterface wlan1\n\t\tifindex 4\n\t\ttype managed\n\t\tchannel 6\nphy#0\n\tInterface wlan0\n\t\tifindex 3\n\t\ttype managed\n";
+
+    #[test]
+    fn a_name_that_is_not_in_iw_dev_does_not_exist() {
+        // his machine: the screen said wlan1mon, iw dev had no such interface
+        assert_eq!(parse_iw_dev(IW_DEV, "wlan1mon"), InterfaceState::Missing);
+    }
+
+    #[test]
+    fn a_real_adapter_is_reported_by_its_own_type() {
+        assert_eq!(parse_iw_dev(IW_DEV, "wlan1"), InterfaceState::Managed);
+    }
+
+    #[test]
+    fn a_monitor_interface_is_recognised() {
+        let text = "phy#1\n\tInterface wlan1mon\n\t\ttype monitor\n";
+        assert_eq!(parse_iw_dev(text, "wlan1mon"), InterfaceState::Monitor);
+        assert!(parse_iw_dev(text, "wlan1mon").is_monitor());
+    }
+
+    #[test]
+    fn the_missing_answer_says_what_it_means() {
+        assert_eq!(InterfaceState::Missing.label(), "does not exist");
     }
 }

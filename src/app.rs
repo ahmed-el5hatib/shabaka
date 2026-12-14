@@ -573,8 +573,23 @@ impl App {
                     );
                     if o.status.success() {
                         let parsed = crate::parse::parse_airmon_start(&text).unwrap_or(iface.clone());
-                        self.log("monitor", format!("airmon-ng start {iface} -> {parsed}"), true);
-                        self.mon = Some(parsed);
+                        // airmon-ng's exit status is not evidence that the
+                        // interface is there. Ask the system, and report what
+                        // it says rather than the name we hoped for.
+                        let state = crate::probe::interface_state(&parsed);
+                        if state.is_monitor() {
+                            self.log("monitor", format!("airmon-ng start {iface} -> {parsed} (verified: monitor)"), true);
+                            self.mon = Some(parsed);
+                        } else {
+                            self.mon = None;
+                            let tail: String =
+                                text.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
+                            let why = format!(
+                                "airmon-ng reported success but {parsed} {}: monitor mode is not on. airmon-ng said: {tail}",
+                                state.label()
+                            );
+                            self.explain_failure("monitor", &why);
+                        }
                     } else {
                         let tail: String = text.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
                         self.explain_failure("monitor", &tail);
@@ -629,11 +644,25 @@ impl App {
                 return;
             }
         };
-        if !self.simulated() && self.mon.is_none() {
-            let plain = format!("{iface} is not in monitor mode, so the scan did not start: press m to put it there, then scan");
-            self.log("scan", plain.clone(), false);
-            self.message = Some(plain);
-            return;
+        if !self.simulated() {
+            let state = crate::probe::interface_state(&iface);
+            if state == crate::probe::InterfaceState::Missing {
+                let plain = format!(
+                    "{iface} does not exist on this machine, so the scan did not start: press m to put the adapter in monitor mode again, then scan"
+                );
+                self.log("scan", plain.clone(), false);
+                self.message = Some(plain);
+                return;
+            }
+            if self.mon.is_none() || !state.is_monitor() {
+                let plain = format!(
+                    "{iface} is {} and not in monitor mode, so the scan did not start: press m, then scan",
+                    state.label()
+                );
+                self.log("scan", plain.clone(), false);
+                self.message = Some(plain);
+                return;
+            }
         }
         let dir = self.session.dir.clone();
         match self.engine.start_scan(&iface, None, &dir) {
