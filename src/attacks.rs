@@ -164,7 +164,12 @@ impl WpsMode {
         }
     }
     pub fn command(&self, iface: &str, bssid: &str, channel: u16, budget_secs: u64) -> Vec<String> {
-        let mut out: Vec<String> = vec!["timeout".into(), budget_secs.to_string(), "reaver".into()];
+        // reaver runs directly. The budget is the app's job (engine's
+        // wait_bounded), not the external `timeout` binary: depending on it made
+        // both WPS modes die on a machine without it, and its exit 124 on the
+        // budget read as a failed attempt when it is the normal end.
+        let _ = budget_secs;
+        let mut out: Vec<String> = vec!["reaver".into()];
         out.extend([
             "-i".into(),
             iface.to_string(),
@@ -510,7 +515,14 @@ mod tests {
         let cmd = WpsMode::PixieDust.command("wlan0mon", "5C:A6:E6:1B:22:0A", 6, 120);
         assert!(cmd.contains(&"-K".to_string()));
         assert!(cmd.contains(&"1".to_string()));
-        assert_eq!(cmd[0], "timeout");
+        // reaver itself, not `timeout reaver`: the budget is kept by the app, so
+        // a machine without the timeout binary can still run the attack, and the
+        // budget closing is not mistaken for a failed attempt
+        assert_eq!(cmd[0], "reaver", "the WPS attack is run through another program: {cmd:?}");
+        assert!(
+            !cmd.iter().any(|a| a == "timeout"),
+            "the external timeout binary is still in the argument vector: {cmd:?}"
+        );
     }
 
     #[test]

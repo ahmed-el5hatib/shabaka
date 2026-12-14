@@ -1227,11 +1227,22 @@ fn our_mac(iface: &str) -> String {
 impl Real {
     pub fn wps_attack(&self, iface: &str, bssid: &str, channel: u16, mode: WpsMode) -> Job {
         let args = mode.command(iface, bssid, channel, mode.budget_secs());
+        let budget = mode.budget_secs();
         Job::spawn(move |tx| {
             let mut cmd = Command::new(&args[0]);
             cmd.args(&args[1..]);
             let mut child = stream(&mut cmd, &tx)?;
+            // reaver runs until it is stopped or it gives up: the window closing
+            // is the normal end of the attempt, and the PIN or passphrase it
+            // printed are the answer, not the exit status
+            let ran = wait_bounded(&mut child, budget)?;
             let status = child.wait().map_err(|e| e.to_string())?;
+            if ran == Ran::Window {
+                return Ok(format!(
+                    "{} finished its {budget}s window ({status})",
+                    mode.label()
+                ));
+            }
             if status.success() {
                 Ok(format!("{} finished ({status})", mode.label()))
             } else {
