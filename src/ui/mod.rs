@@ -1758,7 +1758,7 @@ fn draw_auto(frame: &mut Frame, area: Rect, app: &App) {
         Style::new().fg(INK),
     )));
     lines.push(Line::from(Span::styled(
-        "it asks one question, once, before it sends deauth frames at your network.",
+        "it decides about deauth frames from evidence; turn on 'ask before deauth' in Settings and it asks you first.",
         Style::new().fg(DIM),
     )));
     lines.push(Line::from(""));

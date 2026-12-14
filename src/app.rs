@@ -933,7 +933,8 @@ impl App {
             }
         }
         self.target = Some(ap.clone());
-        self.auto.begin(&ap.ssid, &ap.bssid);
+        let baseline = self.auto_facts();
+        self.auto.begin(&ap.ssid, &ap.bssid, baseline);
         self.auto_prompt = false;
         self.log("auto", format!("started on {} {}", ap.ssid, ap.bssid), true);
 
@@ -1097,9 +1098,41 @@ impl App {
                 if self.mon.is_some() {
                     self.disable_monitor();
                 }
-                self.auto.finish();
-                self.log("auto", "finished: adapter restored", true);
-                self.message = Some("auto test finished, adapter back in managed mode".to_string());
+                // "finished" is a claim about this run. If this run captured
+                // nothing and wrote no report, it did not finish: it stopped.
+                let facts = self.auto_facts();
+                let handshakes_now =
+                    facts.handshakes.saturating_sub(self.auto.baseline.handshakes);
+                let reported_now = facts.reported && !self.auto.baseline.reported;
+                if !reported_now {
+                    // no report in this run: nothing was finished, so say so
+                    self.auto.stop_with("the run ended without a report written in it");
+                    self.log("auto", "stopped: the run ended without a report written in it", false);
+                    self.message =
+                        Some("auto stopped: the run ended without a report written in it".into());
+                } else {
+                    self.auto.finish();
+                    self.log(
+                        "auto",
+                        format!(
+                            "finished: adapter restored, report written, {handshakes_now} handshake(s) captured in this run"
+                        ),
+                        true,
+                    );
+                    if handshakes_now == 0 {
+                        self.auto.steps.push(
+                            "handshake: none captured in this run; the report says what that means"
+                                .to_string(),
+                        );
+                        self.message = Some(
+                            "auto finished: no handshake this run, report written, adapter back in managed mode"
+                                .to_string(),
+                        );
+                    } else {
+                        self.message =
+                            Some("auto test finished, adapter back in managed mode".to_string());
+                    }
+                }
             }
             AutoAction::Done => {}
         }

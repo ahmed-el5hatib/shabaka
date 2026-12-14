@@ -67,6 +67,10 @@ pub struct Auto {
     /// How long the chain has been waiting for a handshake, so it can give up
     /// and still write what it has.
     pub waited: Duration,
+    /// What the app already had when the run began. Handshakes, a crack and a
+    /// report from an earlier run are not this run's results, and counting them
+    /// is how the chain came to announce "finished" without doing anything.
+    pub baseline: Facts,
 }
 
 impl Auto {
@@ -74,7 +78,8 @@ impl Auto {
         Auto { frames: 8, ..Default::default() }
     }
 
-    pub fn begin(&mut self, ssid: &str, bssid: &str) {
+    pub fn begin(&mut self, ssid: &str, bssid: &str, baseline: Facts) {
+        self.baseline = baseline;
         self.running = true;
         self.ssid = ssid.to_string();
         self.bssid = bssid.to_string();
@@ -91,9 +96,10 @@ impl Auto {
         self.stop = Some(why.into());
     }
 
+    /// Only called when every stage of this run reported its own result.
     pub fn finish(&mut self) {
         self.running = false;
-        self.steps.push("finished".to_string());
+        self.steps.push("finished: every stage above ran in this run".to_string());
     }
 
     /// What to do next, given what the app already has.
@@ -101,6 +107,16 @@ impl Auto {
         if self.stop.is_some() {
             return Action::Done;
         }
+        let facts = &Facts {
+            monitor_on: facts.monitor_on,
+            scanning: facts.scanning,
+            aps: facts.aps,
+            target_locked: facts.target_locked,
+            capturing: facts.capturing,
+            handshakes: facts.handshakes.saturating_sub(self.baseline.handshakes),
+            cracked: facts.cracked && !self.baseline.cracked,
+            reported: facts.reported && !self.baseline.reported,
+        };
         if !facts.monitor_on {
             return Action::EnableMonitor;
         }
@@ -139,8 +155,37 @@ mod tests {
 
     fn picked() -> Auto {
         let mut auto = Auto::new();
-        auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A");
+        auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A", Facts::default());
         auto
+    }
+
+    #[test]
+    fn a_second_run_does_not_inherit_the_first_ones_results() {
+        let mut auto = Auto::new();
+        let stale = Facts {
+            monitor_on: true,
+            aps: 6,
+            target_locked: true,
+            handshakes: 2,
+            cracked: true,
+            reported: true,
+            ..Default::default()
+        };
+        auto.begin("Aryam 14", "70:1F:3C:3B:44:8F", stale);
+        // before the baseline was subtracted this returned Restore, which is
+        // how a run with no capture and no report announced "finished"
+        assert_ne!(auto.next(&stale), Action::Restore);
+        // the capture is redone because this run has no handshake of its own
+        assert_eq!(auto.next(&stale), Action::StartCapture);
+    }
+
+    #[test]
+    fn a_stage_that_fails_stops_the_run_instead_of_finishing() {
+        let mut auto = picked();
+        auto.stop_with("monitor mode did not come on");
+        let facts = Facts { monitor_on: false, ..Default::default() };
+        assert_eq!(auto.next(&facts), Action::Done);
+        assert!(auto.stop.is_some());
     }
 
     #[test]
