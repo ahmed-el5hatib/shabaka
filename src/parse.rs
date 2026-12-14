@@ -17,7 +17,9 @@ pub fn parse_airodump_csv(text: &str) -> (Vec<Ap>, Vec<Client>) {
             section = 1;
             continue;
         }
-        if line.starts_with("Station MAC,") {
+        // the station header, with or without a leading space: matching the
+        // exact string once was how the station section could be missed
+        if line.trim_start().starts_with("Station MAC") {
             section = 2;
             continue;
         }
@@ -40,12 +42,28 @@ pub fn parse_airodump_csv(text: &str) -> (Vec<Ap>, Vec<Client>) {
                     rsn: crate::capture::Rsn::default(),
                 });
             }
-            2 if fields.len() >= 6 && is_mac(fields[0]) => {
-                clients.push(Client {
-                    mac: fields[0].to_string(),
-                    bssid: fields[5].to_string(),
-                    frames: fields[4].parse().unwrap_or(0),
-                });
+            2 if fields.len() >= 2 && is_mac(fields[0]) => {
+                // The associated BSSID is the last MAC in the row: Station MAC,
+                // first seen, last seen, power, # packets, BSSID, probes. A
+                // version that adds or drops a column must not silently produce
+                // zero clients, which is what he saw on every run.
+                // A station that has only sent probes is listed with
+                // "(not associated)" instead of a BSSID. It is still a station
+                // the radio can see, so it is kept and attributed to nothing.
+                let bssid = fields
+                    .iter()
+                    .skip(1)
+                    .filter(|f| is_mac(f))
+                    .next_back()
+                    .map(|f| f.to_string())
+                    .unwrap_or_else(|| {
+                        fields
+                            .get(5)
+                            .map(|f| f.trim().to_string())
+                            .unwrap_or_else(|| "(not associated)".to_string())
+                    });
+                let frames = fields.get(4).and_then(|f| f.parse().ok()).unwrap_or(0);
+                clients.push(Client { mac: fields[0].to_string(), bssid, frames });
             }
             _ => {}
         }
@@ -431,5 +449,39 @@ mod handshake_count_tests {
     #[test]
     fn an_empty_capture_counts_zero() {
         assert_eq!(parse_handshakes("Read 0 packets.\nNo networks found, exiting.\n"), 0);
+    }
+}
+
+#[cfg(test)]
+mod station_section_tests {
+    use super::*;
+
+    const CSV: &str = "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n88:3C:1C:50:9F:8F, 2026-12-14 14:00:00, 2026-12-14 14:05:00, 11, 130, WPA2, CCMP TKIP, PSK, -48, 120, 0, 0.0.0.0, 8, ElOmd, \n\nStation MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs\n9C:28:EF:11:22:33, 2026-12-14 14:01:00, 2026-12-14 14:05:00, -52, 41, 88:3C:1C:50:9F:8F, \n";
+
+    #[test]
+    fn a_station_is_attributed_to_the_bssid_it_is_on() {
+        let (aps, clients) = parse_airodump_csv(CSV);
+        assert_eq!(aps.len(), 1);
+        assert_eq!(clients.len(), 1, "the station section must be read");
+        assert_eq!(clients[0].bssid, "88:3C:1C:50:9F:8F");
+        assert_eq!(clients[0].mac, "9C:28:EF:11:22:33");
+        assert_eq!(aps[0].clients, 1, "the scan row must show the client count");
+    }
+
+    #[test]
+    fn a_station_that_is_not_associated_is_kept_and_attributed_to_nothing() {
+        let csv = CSV.replace("41, 88:3C:1C:50:9F:8F, ", "41, (not associated), ");
+        let (aps, clients) = parse_airodump_csv(&csv);
+        assert_eq!(clients.len(), 1, "a probing station is still seen");
+        assert_ne!(clients[0].bssid, "88:3C:1C:50:9F:8F");
+        assert_eq!(aps[0].clients, 0, "it must not be counted on the access point");
+    }
+
+    #[test]
+    fn a_station_row_with_an_extra_column_still_attributes() {
+        let csv = CSV.replace("-52, 41, 88:3C:1C:50:9F:8F, ", "-52, 41, 7, 88:3C:1C:50:9F:8F, ");
+        let (_, clients) = parse_airodump_csv(&csv);
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].bssid, "88:3C:1C:50:9F:8F");
     }
 }

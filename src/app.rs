@@ -278,6 +278,8 @@ pub struct App {
     /// Tick at which the capture was first seen with zero packets, so the
     /// warning is said once per run rather than every tick.
     pub capture_zero_warned: Option<u64>,
+    /// Stations the scan has reported, so a change can be logged.
+    pub stations_seen: usize,
     pub deauth_frames: u32,
     pub deauth_sel: usize,
     pub deauth_job: Option<Job>,
@@ -414,6 +416,7 @@ impl App {
             packets: 0,
             handshakes: 0,
             capture_zero_warned: None,
+            stations_seen: 0,
             deauth_frames: 64,
             deauth_sel: 0,
             deauth_job: None,
@@ -827,6 +830,24 @@ impl App {
         }
         let client = self.best_client(&target.bssid);
         if client.is_none() && !self.simulated() {
+            let elsewhere = self.clients_on_ssid(&target.ssid);
+            if !elsewhere.is_empty() {
+                let where_to = elsewhere
+                    .iter()
+                    .map(|(mac, bssid)| format!("{mac} on {bssid}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.log(
+                    "capture",
+                    format!(
+                        "no client on {} ({}), but the scan sees {} on the same network name: that is a different radio of the same network, so pick that access point to capture from it",
+                        target.bssid, target.ssid, where_to
+                    ),
+                    false,
+                );
+            }
+        }
+        if client.is_none() && !self.simulated() {
             self.log(
                 "capture",
                 format!(
@@ -1074,7 +1095,8 @@ impl App {
         }
         let action: AutoAction = self.auto.next(&self.auto_facts());
         let label = action.label().to_string();
-        if self.auto.steps.last() != Some(&label) {
+        let repeat_ok = !(action == AutoAction::RunWps && self.auto.wps_checking);
+        if self.auto.steps.last() != Some(&label) && repeat_ok {
             self.auto.steps.push(label);
             if self.auto.steps.len() > 40 {
                 self.auto.steps.remove(0);
@@ -2425,6 +2447,13 @@ impl App {
         }
         if self.scanning {
             let aps = self.engine.poll_scan();
+            // a station count that never moves is the difference between "no
+            // clients on this network" and "the stations are not being read"
+            let stations = self.engine.clients().len();
+            if self.stations_seen != stations {
+                self.stations_seen = stations;
+                self.log("scan", format!("{stations} station(s) seen in the scan"), stations > 0);
+            }
             if !aps.is_empty() {
                 self.aps = aps;
                 let twins = audit::twins(&self.aps);
@@ -3374,6 +3403,28 @@ impl App {
             },
             Screen::Preflight | Screen::Menu => {}
         }
+    }
+
+    /// Clients the scan has seen on any access point with this network name.
+    /// A phone on the 5 GHz radio is associated to a different BSSID of the
+    /// same network, which looks exactly like "no clients" if only the target
+    /// BSSID is checked.
+    fn clients_on_ssid(&self, ssid: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for client in self.engine.clients() {
+            if let Some(ap) = self
+                .aps
+                .iter()
+                .find(|a| a.bssid.eq_ignore_ascii_case(&client.bssid))
+            {
+                if ap.ssid.eq_ignore_ascii_case(ssid)
+                    && !out.iter().any(|(_, b)| b == &client.bssid)
+                {
+                    out.push((client.mac.clone(), client.bssid.clone()));
+                }
+            }
+        }
+        out
     }
 
     fn best_client(&self, bssid: &str) -> Option<String> {
