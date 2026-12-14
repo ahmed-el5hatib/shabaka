@@ -1166,6 +1166,8 @@ pub struct WepRun {
     phase: String,
     done: bool,
     note: String,
+    /// One stderr file per injection child.
+    inject_err: Vec<PathBuf>,
 }
 
 impl WepRun {
@@ -1177,6 +1179,26 @@ impl WepRun {
             }
             *slot = None;
         }
+    }
+}
+
+/// What the WEP screen says when the run ends. The injection children each
+/// write their own stderr file: a card on the wrong channel, or an AP with no
+/// client to replay, is a refusal aireplay-ng prints and then exits, and with
+/// that thrown away the run sat at "collecting IVs" and ended at 0 IVs with no
+/// reason at all.
+fn wep_note(key: &Option<String>, cap_written: bool, inject_err: &[PathBuf]) -> String {
+    if key.is_some() {
+        return "key recovered".to_string();
+    }
+    let base = if cap_written {
+        "no key came out of the capture"
+    } else {
+        "no capture file was written"
+    };
+    match inject_err.iter().find_map(|p| last_line(p)) {
+        Some(said) => format!("{base}: aireplay-ng said {said}"),
+        None => base.to_string(),
     }
 }
 
@@ -1275,20 +1297,14 @@ impl Real {
             .stdin(Stdio::null());
         let cap = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
         let mac = our_mac(iface);
-        let fake = Command::new("aireplay-ng")
-            .args(["--fakeauth", "0", "-a", bssid, "-h", &mac, iface])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .stdin(Stdio::null())
-            .spawn()
-            .ok();
-        let arp = Command::new("aireplay-ng")
-            .args(["--arpreplay", "-b", bssid, "-h", &mac, iface])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .stdin(Stdio::null())
-            .spawn()
-            .ok();
+        // Each injection child gets its own stderr file. A card on the wrong
+        // channel, or an access point with no client to replay, is a refusal
+        // aireplay-ng prints and then exits; discarding it left the run at
+        // "collecting IVs" for four minutes and ended at 0 IVs with no reason.
+        let fake_err = folder.join("fakeauth.err");
+        let arp_err = folder.join("arpreplay.err");
+        let fake = self.inject(&["--fakeauth", "0", "-a", bssid, "-h", &mac, iface], &fake_err);
+        let arp = self.inject(&["--arpreplay", "-b", bssid, "-h", &mac, iface], &arp_err);
         self.wep = Some(WepRun {
             prefix,
             cap: Some(cap),
@@ -1302,8 +1318,21 @@ impl Real {
             phase: "capturing: fake auth, arp replay, collecting IVs".to_string(),
             done: false,
             note: String::new(),
+            inject_err: vec![fake_err, arp_err],
         });
         Ok(())
+    }
+
+    /// Start one injection child with its own stderr file.
+    fn inject(&self, args: &[&str], err: &Path) -> Option<Child> {
+        let handle = fs::File::create(err).ok()?;
+        Command::new(&self.aireplay)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(handle))
+            .stdin(Stdio::null())
+            .spawn()
+            .ok()
     }
 
     pub fn poll_wep(&mut self) -> Option<WepStatus> {
@@ -1330,15 +1359,12 @@ impl Real {
                                 String::from_utf8_lossy(&out.stderr)
                             );
                             run.key = parse::parse_aircrack_found(&text);
-                            run.note = match &run.key {
-                                Some(_) => "key recovered".to_string(),
-                                None => "no key came out of the capture".to_string(),
-                            };
+                            run.note = wep_note(&run.key, true, &run.inject_err);
                         }
                         Err(e) => run.note = format!("aircrack-ng failed: {e}"),
                     }
                 } else {
-                    run.note = "no capture file was written".to_string();
+                    run.note = wep_note(&run.key, false, &run.inject_err);
                 }
                 run.phase = "done".to_string();
                 run.done = true;
@@ -2155,5 +2181,36 @@ mod pmkid_file_tests {
         clear(&file);
         assert!(!file.exists(), "a leftover file survived, so the next check would read it");
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod wep_note_tests {
+    //! A refused injection is a sentence in a file, not a silence.
+
+    use super::*;
+
+    fn err_file(text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("shabaka-wep-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join(format!("fake-{}.err", text.len()));
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_wep_note_names_the_reason_an_injection_child_gave() {
+        let err = err_file("wlan0mon is on channel 1, the access point is on 6\n");
+        let note = wep_note(&None, false, &[err]);
+        assert!(
+            note.contains("channel 1"),
+            "the injection child's own words are missing from the note: {note:?}"
+        );
+    }
+
+    #[test]
+    fn a_recovered_key_is_still_just_a_recovered_key() {
+        let err = err_file("something harmless\n");
+        assert_eq!(wep_note(&Some("abc12345".to_string()), true, &[err]), "key recovered");
     }
 }
