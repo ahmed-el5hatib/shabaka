@@ -81,6 +81,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Report => draw_report(frame, rows[2], app),
         Screen::Cards => draw_cards(frame, rows[2], app),
         Screen::Settings => draw_settings(frame, rows[2], app),
+        Screen::Paths => draw_paths(frame, rows[2], app),
     }
 
     draw_status(frame, rows[3], app);
@@ -1459,6 +1460,61 @@ fn draw_cards(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(lines).block(panel(" the row he picked ")).wrap(Wrap { trim: false }),
         chunks[1],
+    );
+}
+
+fn draw_paths(frame: &mut Frame, area: Rect, app: &App) {
+    let installed = |tool: &str| app.tools.iter().any(|t| t.spec.bin == tool && t.present());
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "  each path runs the same steps underneath; the engine is a property of the step.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    for (i, spec) in crate::paths::PATHS.iter().enumerate() {
+        let picked = i == app.path_sel;
+        let mark = if picked { "▸ " } else { "  " };
+        let colour = if picked { ACCENT } else { INK };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {mark}{:<13}", spec.label), Style::new().fg(colour).add_modifier(Modifier::BOLD)),
+            Span::styled(spec.blurb.to_string(), Style::new().fg(DIM)),
+        ]));
+        let status = match crate::paths::availability(spec, &installed) {
+            crate::paths::Availability::Ready => Span::styled(
+                format!("     {}   {}", crate::paths::engine_line(spec), crate::paths::duration_line(spec)),
+                Style::new().fg(ACCENT_DIM),
+            ),
+            crate::paths::Availability::Missing { tools, instead } => {
+                let fallback = crate::paths::path(instead).map(|p| p.label).unwrap_or("Manual");
+                Span::styled(
+                    format!(
+                        "     needs {} - {} is ready instead",
+                        tools.join(", "),
+                        fallback
+                    ),
+                    Style::new().fg(WARN),
+                )
+            }
+        };
+        lines.push(Line::from(status));
+        if picked {
+            for step in spec.steps {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("       {:<20}", step.name), Style::new().fg(INK)),
+                    Span::styled(step.engine.label().to_string(), Style::new().fg(DIM)),
+                    Span::styled(
+                        if step.transmits { "   sends frames" } else { "" }.to_string(),
+                        Style::new().fg(if step.transmits { WARN } else { DIM }),
+                    ),
+                ]));
+            }
+        }
+        lines.push(Line::from(""));
+    }
+    lines.push(hint("↑↓ pick   enter choose   esc back"));
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(" paths ")).wrap(Wrap { trim: false }),
+        area,
     );
 }
 

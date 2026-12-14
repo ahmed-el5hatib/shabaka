@@ -48,6 +48,7 @@ pub enum Screen {
     Report,
     Cards,
     Settings,
+    Paths,
 }
 
 pub struct Entry {
@@ -80,6 +81,7 @@ pub const MENU: &[Entry] = &[
     Entry { key: 'r', label: "Report", note: "the session, written down" },
     Entry { key: 'u', label: "Cards", note: "will this adapter work, and where that comes from" },
     Entry { key: 'S', label: "Settings", note: "the two toggles: passive mode, ask before deauth" },
+    Entry { key: 'i', label: "Paths", note: "four ways to run it, and what each one uses" },
 ];
 
 /// One letter per screen, so the menu does not depend on the arrow keys alone.
@@ -108,6 +110,7 @@ pub fn shortcut(key: char) -> Option<usize> {
         'r' => 20,
         'u' => 21,
         'S' => 22,
+        'i' => 23,
         _ => return None,
     };
     Some(index)
@@ -137,7 +140,8 @@ pub fn screen_for(index: usize) -> Screen {
         19 => Screen::Coverage,
         20 => Screen::Report,
         21 => Screen::Cards,
-        _ => Screen::Settings,
+        22 => Screen::Settings,
+        _ => Screen::Paths,
     }
 }
 
@@ -342,6 +346,8 @@ pub struct App {
     pub install_all_pending: Option<Vec<&'static str>>,
     /// The SecLists clone, waiting for its one confirmation.
     pub clone_pending: bool,
+    pub path_sel: usize,
+    pub active_path: Option<&'static str>,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -471,6 +477,8 @@ impl App {
             settings_sel: 0,
             install_all_pending: None,
             clone_pending: false,
+            path_sel: 0,
+            active_path: None,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -1582,6 +1590,56 @@ impl App {
         }));
     }
 
+    /// Take the path under the cursor. Quick and Full go straight to the auto
+    /// screen with what that path needs turned on; Manual goes to the menu.
+    pub fn choose_path(&mut self) {
+        let Some(spec) = crate::paths::PATHS.get(self.path_sel) else { return };
+        let installed = |tool: &str| self.tools.iter().any(|t| t.spec.bin == tool && t.present());
+        match crate::paths::availability(spec, &installed) {
+            crate::paths::Availability::Missing { tools, instead } => {
+                let fallback = crate::paths::path(instead).map(|p| p.label).unwrap_or("Manual");
+                let line = format!(
+                    "{} needs {} which is not installed. choose {} instead, or press o then i to install everything missing",
+                    spec.label,
+                    tools.join(", "),
+                    fallback
+                );
+                self.log("paths", line.clone(), false);
+                self.message = Some(line);
+            }
+            crate::paths::Availability::Ready => {
+                self.active_path = Some(spec.id);
+                let engines = crate::paths::engine_line(spec);
+                match spec.id {
+                    "quick" => {
+                        if !self.passive {
+                            self.toggle_passive();
+                        }
+                        self.screen = Screen::Auto;
+                        self.message = Some(format!("quick check: {} - pick a network and press enter", engines));
+                    }
+                    "full" => {
+                        self.screen = Screen::Auto;
+                        self.message = Some(format!("full audit: {} - pick a network and press enter", engines));
+                    }
+                    "manual" => {
+                        self.screen = Screen::Menu;
+                        self.message = Some("manual: every screen, in your own order".to_string());
+                    }
+                    _ => {
+                        // the modern engines are not wired into the steps yet
+                        let line = format!(
+                            "{}: {} - those engines are not wired into the steps yet, so it would run on the aircrack-ng path. choose Full audit for the same result today",
+                            spec.label, engines
+                        );
+                        self.log("paths", line.clone(), false);
+                        self.message = Some(line);
+                    }
+                }
+            }
+        }
+    }
+
     /// First press: print the whole apt command and ask once. Nothing runs yet.
     /// Clone-SecLists is a separate, explicit choice: 3.6 GB stated up front.
     pub fn ask_clone_seclists(&mut self) {
@@ -2662,6 +2720,16 @@ impl App {
                 KeyCode::Enter => self.scan_devices(),
                 KeyCode::Char('k') => self.remember_device(),
                 KeyCode::Char('x') => self.forget_device(),
+                _ => {}
+            },
+            Screen::Paths => match code {
+                KeyCode::Up => {
+                    self.path_sel = self.move_in(crate::paths::PATHS.len(), self.path_sel, -1)
+                }
+                KeyCode::Down => {
+                    self.path_sel = self.move_in(crate::paths::PATHS.len(), self.path_sel, 1)
+                }
+                KeyCode::Enter => self.choose_path(),
                 _ => {}
             },
             Screen::Settings => match code {
