@@ -1205,20 +1205,39 @@ impl App {
             }
             AutoAction::RunWps => {
                 if !self.auto.wps_done {
-                    let has_wps = self
+                    // The scan does not carry a WPS flag, so the stage asks the
+                    // access point itself with wash and decides on that answer.
+                    let known = self
                         .wps_rows
                         .iter()
                         .any(|r| r.bssid.eq_ignore_ascii_case(&self.auto.bssid));
-                    if has_wps {
-                        self.auto.steps.push("WPS: the access point reports WPS on, trying it".to_string());
-                    } else {
+                    if known {
+                        self.auto.steps
+                            .push("WPS: the check found this access point offering WPS".to_string());
+                        self.auto.wps_done = true;
+                        self.auto.wps_found = false;
+                    } else if self.simulated() {
                         self.auto.steps.push(
-                            "WPS: skipped, no WPS information for this network yet (run the check on the WPS screen)"
+                            "(simulated) WPS: the check needs a radio, so this leg is skipped in a simulated run"
                                 .to_string(),
                         );
+                        self.auto.wps_done = true;
+                        self.auto.wps_found = false;
+                    } else if self.auto.wps_checked {
+                        self.auto.wps_done = true;
+                        self.auto.wps_found = false;
+                        self.auto.steps.push(
+                            "WPS: skipped, the check found the access point does not offer WPS"
+                                .to_string(),
+                        );
+                    } else if !self.auto.wps_checking && self.wps_job.is_none() {
+                        self.log("auto", "WPS: checking the target with wash".to_string(), true);
+                        self.auto.steps.push(
+                            "WPS: checking whether the access point offers it (wash)".to_string(),
+                        );
+                        self.run_wps();
+                        self.auto.wps_checking = true;
                     }
-                    self.auto.wps_done = true;
-                    self.auto.wps_found = false;
                 }
             }
             AutoAction::RunWordlist => {
@@ -2574,6 +2593,10 @@ impl App {
                 self.wps_rows = Engine::wps_rows(job);
                 self.log("wps", format!("{} access point(s)", self.wps_rows.len()), result.is_ok());
                 self.wps_job = None;
+                if self.auto.wps_checking {
+                    self.auto.wps_checking = false;
+                    self.auto.wps_checked = true;
+                }
             }
         }
         let mut wps_done: Option<(String, f64)> = None;

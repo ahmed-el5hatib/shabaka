@@ -77,6 +77,10 @@ pub struct Auto {
     /// The cascade's own record: what preparation did, and whether WPS ran.
     pub prepared: bool,
     pub wps_done: bool,
+    /// The WPS check is running, and has finished, so the stage decides on its
+    /// answer rather than skipping.
+    pub wps_checking: bool,
+    pub wps_checked: bool,
     pub wps_found: bool,
     /// Which path produced the result, for the report.
     pub winner: Option<String>,
@@ -107,6 +111,8 @@ impl Auto {
         self.pmkid_found = false;
         self.prepared = false;
         self.wps_done = false;
+        self.wps_checking = false;
+        self.wps_checked = false;
         self.wps_found = false;
         self.winner = None;
         self.deauth_ok = false;
