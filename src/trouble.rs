@@ -51,10 +51,10 @@ impl Trouble {
     pub fn next(&self) -> String {
         match self {
             Trouble::ToolMissing { tool, .. } => format!(
-                "press o for Tools and install {tool}, or run: sudo apt install {tool}"
+                "press o for Tools and install {tool}, or run: sudo apt install {tool}. the adapter is still in monitor mode, so press m when you are done"
             ),
             Trouble::NotRoot { .. } => {
-                "start the tool with sudo: the steps that put the card in monitor mode and send frames need it".to_string()
+                "start the tool with sudo: the steps that put the card in monitor mode and send frames need it. if the card is in monitor mode now, press m to hand it back first".to_string()
             }
             Trouble::AdapterGone { .. } => {
                 "replug the adapter, then run Preflight (p) and enable monitor mode again with m; the session so far is kept".to_string()
@@ -133,7 +133,17 @@ pub fn explain(step: &str, detail: &str) -> Option<Trouble> {
         return Some(Trouble::ToolMissing { step, tool });
     }
     if lower.contains("timed out") || lower.contains("timeout") || lower.contains("deadline") {
-        return Some(Trouble::Timeout { step, seconds: 30 });
+        // "timed out after 60s" carries its own number
+        let seconds = text
+            .split_whitespace()
+            .find_map(|word| {
+                word.trim_end_matches(['s', '.', ','])
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+            })
+            .unwrap_or(30);
+        return Some(Trouble::Timeout { step, seconds });
     }
     None
 }
@@ -172,6 +182,9 @@ mod tests {
     fn a_timeout_says_the_card_is_free_again() {
         let trouble = explain("crack", "the command timed out").unwrap();
         assert!(matches!(trouble, Trouble::Timeout { .. }), "{trouble:?}");
+        // our own message carries the deadline it hit
+        let ours = explain("crack", "timed out after 60s").unwrap();
+        assert_eq!(ours, Trouble::Timeout { step: "crack".to_string(), seconds: 60 });
         assert!(trouble.line().contains("card is free"), "{}", trouble.line());
     }
 

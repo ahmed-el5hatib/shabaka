@@ -51,6 +51,22 @@ impl Session {
         Ok(session)
     }
 
+    #[cfg(test)]
+    /// A session in a folder of the caller's choosing, instead of the default
+    /// one under the home folder. The tests use it, and so can anything that
+    /// wants the session somewhere else.
+    pub fn at(dir: &std::path::Path, backend: &str) -> Session {
+        let dir = dir.to_path_buf();
+        let _ = private_dir(&dir);
+        Session {
+            dir,
+            started: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            backend: backend.to_string(),
+            entries: Vec::new(),
+            clock: Instant::now(),
+        }
+    }
+
     pub fn log(&mut self, step: &str, detail: impl Into<String>, ok: bool) {
         let entry = Entry {
             ts: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -137,5 +153,33 @@ mod tests {
             std::env::set_var("HOME", old);
         }
         let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod write_failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_write_into_a_folder_we_cannot_write_comes_back_as_an_error() {
+        // the same path a full disk takes: the write fails and the caller is
+        // told, rather than the session pretending it was written
+        let root = std::env::temp_dir().join(format!("shabaka-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let session = Session::at(&root, "test");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let result = session.write_text("sub/report.md", "body");
+        assert!(result.is_err(), "writing into a read-only folder must fail loudly");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

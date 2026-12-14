@@ -77,6 +77,27 @@ impl Job {
     }
 }
 
+/// Wait for a child process with a deadline, and kill it rather than hanging
+/// forever. This replaces leaning on the external `timeout` binary: the error
+/// says what happened in words the app can recognise.
+fn wait_bounded(child: &mut Child, secs: u64) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {
+                if started.elapsed() >= Duration::from_secs(secs) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("timed out after {secs}s"));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
 fn stream(cmd: &mut Command, tx: &Sender<JobEvent>) -> Result<Child, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     let program = format!("{:?}", cmd.get_program());
@@ -306,10 +327,10 @@ impl Real {
         let iface = iface.to_string();
         Job::spawn(move |tx| {
             let _ = fs::create_dir_all(&folder);
-            let mut dump_cmd = Command::new("timeout");
-            dump_cmd.args(["60", "hcxdumptool", "-i", &iface, "-w"]).arg(&dump).arg("--enable_status=1");
+            let mut dump_cmd = Command::new("hcxdumptool");
+            dump_cmd.args(["-i", &iface, "-w"]).arg(&dump).arg("--enable_status=1");
             let mut child = stream(&mut dump_cmd, &tx)?;
-            let _ = child.wait();
+            wait_bounded(&mut child, 60)?;
             if !dump.exists() {
                 return Err("hcxdumptool wrote nothing".to_string());
             }
@@ -347,10 +368,10 @@ impl Real {
     pub fn wps(&self, iface: &str) -> Job {
         let iface = iface.to_string();
         Job::spawn(move |tx| {
-            let mut cmd = Command::new("timeout");
-            cmd.args(["25", "wash", "-i", &iface]);
+            let mut cmd = Command::new("wash");
+            cmd.args(["-i", &iface]);
             let mut child = stream(&mut cmd, &tx)?;
-            let _ = child.wait();
+            wait_bounded(&mut child, 25)?;
             Ok("wash finished".to_string())
         })
     }
@@ -360,8 +381,8 @@ impl Real {
         cmd.arg("-b").arg(bssid).arg("-w").arg(list).arg(cap);
         Job::spawn(move |tx| {
             let mut child = stream(&mut cmd, &tx)?;
-            let status = child.wait().map_err(|e| e.to_string())?;
-            Ok(format!("aircrack-ng finished ({status})"))
+            wait_bounded(&mut child, 1800)?;
+            Ok("aircrack-ng finished".to_string())
         })
     }
 
@@ -372,7 +393,7 @@ impl Real {
             let mut cmd = Command::new("hcxpcapngtool");
             cmd.arg("-o").arg(&out).arg(&cap);
             let mut child = stream(&mut cmd, &tx)?;
-            let _ = child.wait();
+            wait_bounded(&mut child, 120)?;
             if out.exists() {
                 Ok(format!("hashcat 22000 written to {}", out.display()))
             } else {
@@ -1263,5 +1284,33 @@ impl Engine {
             Engine::Real(r) => r.stop_portal(),
             Engine::Sim(s) => s.stop_portal(),
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    #[test]
+    fn a_command_that_finishes_returns_its_output() {
+        let mut child = Command::new("echo")
+            .arg("hello")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("echo should run");
+        assert_eq!(wait_bounded(&mut child, 5), Ok(()));
+    }
+
+    #[test]
+    fn a_command_that_hangs_is_killed_and_says_how_long_it_waited() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("sleep should run");
+        let started = Instant::now();
+        let err = wait_bounded(&mut child, 1).unwrap_err();
+        assert!(err.contains("timed out after 1s"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10), "the kill did not happen promptly");
     }
 }

@@ -1680,7 +1680,7 @@ impl App {
                 self.report_path = Some(path);
                 self.report_text = body;
             }
-            Err(e) => self.message = Some(e.to_string()),
+            Err(e) => self.explain_failure("report", &e.to_string()),
         }
     }
 
