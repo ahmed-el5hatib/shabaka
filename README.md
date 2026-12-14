@@ -148,6 +148,12 @@ rewrites this paragraph.
 | r | Report | the session written down, plus what to change |
 | A | Auto test | pick one network, then the whole chain runs itself |
 
+`y` on any screen with a result puts it on the clipboard: the recovered passphrase on Wordlist, the
+hashcat line on Handshake and PMKID, the BSSID of the network you picked on Scan, Target and Deauth,
+the whole report on Report. It uses `wl-copy` on Wayland, otherwise `xclip`, otherwise `xsel`, and
+the status bar names the one that took it. The text goes in on the tool's stdin, so it never shows
+up in the process list and no temporary file is written.
+
 ### Menu
 
 The run list, and on the right what this machine actually has: adapters, the toolchain, and

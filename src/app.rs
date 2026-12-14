@@ -1232,6 +1232,50 @@ impl App {
         self.crack_job = Some(self.engine.crack(&cap, &target.bssid, &list.path));
     }
 
+    /// What 'y' puts on the clipboard for the screen he is on: the recovered
+    /// passphrase, the hashcat line, the BSSID of the network he picked, or the
+    /// report itself. None means this screen has no result yet.
+    pub fn copy_text(&self) -> Option<String> {
+        let hashcat_line = || {
+            let path = self.session.path("captures/handshake.22000");
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.lines().find(|l| l.starts_with("WPA*")).map(|l| l.trim().to_string()))
+        };
+        match self.screen {
+            Screen::Wordlist => self.found.clone().or_else(hashcat_line),
+            Screen::Capture | Screen::Pmkid => hashcat_line(),
+            Screen::Scan | Screen::Target | Screen::Deauth => {
+                self.target.as_ref().map(|ap| ap.bssid.clone())
+            }
+            Screen::Report => {
+                if self.report_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(self.report_text.clone())
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn copy_result(&mut self) {
+        let Some(text) = self.copy_text() else {
+            self.message = Some("nothing to copy on this screen yet".to_string());
+            return;
+        };
+        match crate::clipboard::copy(&text) {
+            Ok(tool) => {
+                self.log("clipboard", format!("copied with {tool}"), true);
+                self.message = Some(format!("copied with {tool}"));
+            }
+            Err(why) => {
+                self.log("clipboard", why.clone(), false);
+                self.message = Some(why);
+            }
+        }
+    }
+
     pub fn export_hashcat(&mut self) {
         let cap = self.session.path("captures/handshake-01.cap");
         let out = self.session.path("captures/handshake.22000");
@@ -1999,6 +2043,13 @@ impl App {
                 }
                 _ => {}
             }
+            return;
+        }
+
+        // 'y' copies whatever result the screen is showing. Tools is the one
+        // screen with a free-text field of its own, so it keeps its keys.
+        if code == KeyCode::Char('y') && self.screen != Screen::Tools {
+            self.copy_result();
             return;
         }
 

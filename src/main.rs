@@ -10,6 +10,7 @@ mod audit;
 mod baseline;
 mod app;
 mod capture;
+mod clipboard;
 mod devices;
 mod engine;
 mod enterprise;
