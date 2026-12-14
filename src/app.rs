@@ -830,7 +830,7 @@ impl App {
             self.log(
                 "capture",
                 format!(
-                    "no client is visible for {}, so a deauth has no target: waiting for a client to associate",
+                    "no client is visible for {}, so there is no four-way handshake to capture: press k for PMKID, which needs no client at all",
                     target.ssid
                 ),
                 false,
