@@ -37,6 +37,7 @@ impl Status {
     }
 }
 
+#[derive(Debug)]
 pub struct Card {
     pub chipset: &'static str,
     pub driver: &'static str,
@@ -55,10 +56,23 @@ pub const CHIPSETS_SOURCE: &str =
     "github.com/morrownr/USB-WiFi - USB_WiFi_Chipsets.md (updated 2026-05-17)";
 pub const KALI_SOURCE: &str =
     "github.com/morrownr/USB-WiFi - Recommended_Adapters_for_Kali_Linux.md";
+pub const HCXDUMPTOOL_SOURCE: &str =
+    "github.com/ZerBea/hcxdumptool issue 121 - the maintainer, on iwlwifi: monitor mode, but not full packet injection";
 pub const AIRCRACK_SOURCE: &str =
     "aircrack-ng.org - compatibility_drivers_old (a deprecated page, but it is where the per-driver injection notes are)";
 
 pub const CARDS: &[Card] = &[
+    Card {
+        chipset: "Intel (iwlwifi: AX200, AX210, 9260, 9560 and the rest of the built-in parts)",
+        driver: "iwlwifi",
+        kernel: "in-kernel, every current kernel",
+        bands: "2.4 + 5 GHz, card dependent",
+        monitor: Status::Reported,
+        injection: Status::No,
+        note: "the card built into most laptops. monitor mode works, so the scan and a passive capture work too, and that is all: there is no frame injection, so deauth, the WPS paths, PMKID and the enterprise twin cannot run on it. listening only - use a USB adapter for anything that sends frames",
+        source: HCXDUMPTOOL_SOURCE,
+        also: None,
+    },
     Card {
         chipset: "Ralink RT3070",
         driver: "rt2800usb",
@@ -213,5 +227,25 @@ mod tests {
         assert_eq!(card.monitor, Status::Uncertain);
         assert!(card.note.contains("2025-12-14"), "{}", card.note);
         assert!(card.note.contains("6.18"), "{}", card.note);
+    }
+
+    #[test]
+    fn the_built_in_intel_part_is_listed_as_listening_only() {
+        let card = lookup("iwlwifi").expect("the built-in Intel driver should be in the table");
+        assert_eq!(card.monitor, Status::Reported, "monitor mode does work on iwlwifi");
+        assert_eq!(card.injection, Status::No, "iwlwifi does not inject frames");
+        assert!(card.note.contains("listening only"), "{}", card.note);
+        assert!(card.note.contains("laptop"), "the note has to say where it turns up: {}", card.note);
+        assert!(card.source.contains("hcxdumptool"), "{}", card.source);
+    }
+
+    #[test]
+    fn monitor_mode_alone_is_not_a_recommendation() {
+        // the defect this fixes: preflight said "monitor mode: supported" for
+        // iwlwifi, which is true and useless, because the next step that sends
+        // a frame fails. the table has to disagree with the monitor column.
+        let intel = lookup("iwlwifi").unwrap();
+        assert_eq!(intel.monitor, Status::Reported);
+        assert_ne!(intel.injection, Status::Reported);
     }
 }

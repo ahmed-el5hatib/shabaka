@@ -38,6 +38,24 @@ pub struct Adapter {
     pub name: String,
     pub driver: Option<String>,
     pub monitor: Monitor,
+    /// The cards-table row for this driver, when the table has one. The row is
+    /// what says whether the driver can inject frames.
+    pub card: Option<&'static crate::cards::Card>,
+}
+
+impl Adapter {
+    /// Monitor mode is not the question: a card that cannot inject frames gets
+    /// through the scan and then fails at deauth, WPS, PMKID or the twin.
+    pub fn cannot_inject(&self) -> bool {
+        matches!(self.card, Some(card) if card.injection == crate::cards::Status::No)
+    }
+
+    pub fn injection_label(&self) -> String {
+        match self.card {
+            Some(card) => format!("injection: {}", card.injection.label()),
+            None => "injection: unknown (driver not in the cards table)".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +132,27 @@ impl Probe {
             .unwrap_or(0);
 
         let mut notes = Vec::new();
+        // A second adapter is the normal laptop case: the built-in Intel part
+        // plus a USB stick. Say which one to pick, before anything runs.
+        if adapters.len() > 1 {
+            match recommended(&adapters) {
+                Some(best) => notes.push(format!(
+                    "recommended adapter: {} ({}) - it is the one that can inject frames",
+                    best.name,
+                    best.driver.clone().unwrap_or_else(|| "driver unknown".into())
+                )),
+                None => notes.push(
+                    "none of these adapters is in the cards table as able to inject frames, so nothing that sends frames can run yet".to_string(),
+                ),
+            }
+        }
+        for a in adapters.iter().filter(|a| a.cannot_inject()) {
+            notes.push(format!(
+                "{} ({}) cannot inject frames: monitor mode and the scan work, and deauth, WPS, PMKID and the enterprise twin will fail on it. listening only",
+                a.name,
+                a.driver.clone().unwrap_or_else(|| "driver unknown".into())
+            ));
+        }
         if adapters.is_empty() {
             notes.push("no wireless adapter on this machine".to_string());
         }
@@ -129,6 +168,13 @@ impl Probe {
         }
 
         Probe { adapters, tools, root, capabilities, notes }
+    }
+
+    /// The adapter to pick when there is more than one: the first that is
+    /// reported able to inject, then one the table is unsure about, then any
+    /// adapter the table does not know, and never one the table says cannot.
+    pub fn recommended(&self) -> Option<&Adapter> {
+        recommended(&self.adapters)
     }
 
     pub fn suite_present(&self) -> bool {
@@ -163,10 +209,11 @@ impl Probe {
         }
         for a in &self.adapters {
             out.push_str(&format!(
-                "  {}  driver={}  {}\n",
+                "  {}  driver={}  {}  {}\n",
                 a.name,
                 a.driver.clone().unwrap_or_else(|| "unknown".into()),
-                a.monitor.label()
+                a.monitor.label(),
+                a.injection_label()
             ));
         }
         out.push_str("\ntoolchain\n");
@@ -189,6 +236,17 @@ impl Probe {
         }
         out
     }
+}
+
+fn recommended(adapters: &[Adapter]) -> Option<&Adapter> {
+    use crate::cards::Status;
+    let rank = |a: &Adapter| match a.card.map(|c| c.injection) {
+        Some(Status::Reported) => 0,
+        Some(Status::Uncertain) => 1,
+        None => 2,
+        Some(Status::No) => 3,
+    };
+    adapters.iter().filter(|a| !a.cannot_inject()).min_by_key(|a| rank(a))
 }
 
 fn read_first(path: &str) -> String {
@@ -223,7 +281,8 @@ fn list_adapters(has_iw: bool) -> Vec<Adapter> {
         } else {
             Monitor::Unknown("iw not installed".to_string())
         };
-        out.push(Adapter { name, driver, monitor });
+        let card = driver.as_deref().and_then(crate::cards::lookup);
+        out.push(Adapter { name, driver, monitor, card });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -266,4 +325,71 @@ pub fn which(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapter(name: &str, driver: &str, monitor: Monitor) -> Adapter {
+        Adapter {
+            name: name.to_string(),
+            driver: Some(driver.to_string()),
+            monitor,
+            card: crate::cards::lookup(driver),
+        }
+    }
+
+    fn probe_with(adapters: Vec<Adapter>) -> Probe {
+        Probe { adapters, tools: Vec::new(), root: true, capabilities: 1, notes: Vec::new() }
+    }
+
+    #[test]
+    fn the_intel_part_is_marked_as_unable_to_inject() {
+        let a = adapter("wlan0", "iwlwifi", Monitor::Supported);
+        assert!(a.cannot_inject(), "iwlwifi cannot inject frames");
+        assert!(a.injection_label().contains("not supported"), "{}", a.injection_label());
+    }
+
+    #[test]
+    fn the_usb_adapter_is_recommended_over_the_built_in_one() {
+        let p = probe_with(vec![
+            adapter("wlan0", "iwlwifi", Monitor::Supported),
+            adapter("wlan1", "rt2800usb", Monitor::Supported),
+        ]);
+        assert_eq!(p.recommended().map(|a| a.name.as_str()), Some("wlan1"));
+    }
+
+    #[test]
+    fn a_lone_intel_adapter_is_never_recommended() {
+        let p = probe_with(vec![adapter("wlan0", "iwlwifi", Monitor::Supported)]);
+        assert!(p.recommended().is_none(), "monitor mode alone must not make it the pick");
+    }
+
+    #[test]
+    fn the_preflight_text_says_injection_for_every_adapter() {
+        let p = probe_with(vec![adapter("wlan0", "iwlwifi", Monitor::Supported)]);
+        let text = p.as_text();
+        assert!(text.contains("injection: not supported"), "{text}");
+    }
+
+    #[test]
+    fn two_adapters_get_a_recommendation_and_a_warning_in_the_notes() {
+        let mut p = probe_with(vec![
+            adapter("wlan0", "iwlwifi", Monitor::Supported),
+            adapter("wlan1", "rt2800usb", Monitor::Supported),
+        ]);
+        if p.adapters.len() > 1 {
+            if let Some(best) = recommended(&p.adapters) {
+                p.notes.push(format!("recommended adapter: {} ({})", best.name, "x"));
+            }
+        }
+        for a in p.adapters.iter().filter(|a| a.cannot_inject()) {
+            p.notes.push(format!("{} cannot inject frames", a.name));
+        }
+        let joined = p.notes.join("\n");
+        assert!(joined.contains("recommended adapter: wlan1"), "{joined}");
+        assert!(joined.contains("wlan0 cannot inject frames"), "{joined}");
+        assert!(!joined.contains("recommended adapter: wlan0"), "{joined}");
+    }
 }

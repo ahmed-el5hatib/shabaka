@@ -496,6 +496,7 @@ impl App {
                 name: "wlan0".to_string(),
                 driver: Some("simulated".to_string()),
                 monitor: crate::probe::Monitor::Supported,
+                card: None,
             });
             app.probe
                 .notes
@@ -789,8 +790,9 @@ impl App {
             }
         };
         if self.iface.is_none() {
-            if let Some(adapter) = self.probe.adapters.first() {
-                self.iface = Some(adapter.name.clone());
+            let pick = self.probe.recommended().map(|a| a.name.clone());
+            if let Some(name) = pick {
+                self.iface = Some(name);
             }
         }
         self.target = Some(ap.clone());
@@ -2465,9 +2467,35 @@ impl App {
                     self.adapter_sel = self.move_in(self.probe.adapters.len(), self.adapter_sel, 1)
                 }
                 KeyCode::Enter => {
-                    if let Some(adapter) = self.probe.adapters.get(self.adapter_sel) {
-                        self.iface = Some(adapter.name.clone());
-                        self.log("adapter", format!("selected {}", adapter.name), true);
+                    let picked = self
+                        .probe
+                        .adapters
+                        .get(self.adapter_sel)
+                        .map(|a| (a.name.clone(), a.cannot_inject()));
+                    if let Some((name, cannot_inject)) = picked {
+                        self.iface = Some(name.clone());
+                        self.log("adapter", format!("selected {}", name), true);
+                        if cannot_inject {
+                            let better = self
+                                .probe
+                                .recommended()
+                                .map(|a| format!(" use {} instead", a.name))
+                                .unwrap_or_else(|| {
+                                    " plug in a USB adapter that can inject".to_string()
+                                });
+                            self.log(
+                                "adapter",
+                                format!(
+                                    "{} cannot inject frames: the scan and a passive capture work, deauth, WPS, PMKID and the enterprise twin will fail on it.{}",
+                                    name, better
+                                ),
+                                false,
+                            );
+                            self.message = Some(format!(
+                                "{} is listening only: it cannot inject frames.{}",
+                                name, better
+                            ));
+                        }
                     } else {
                         self.message = Some("no wireless adapter to select".to_string());
                     }
