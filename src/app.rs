@@ -340,6 +340,8 @@ pub struct App {
     pub settings_sel: usize,
     /// The batch install, waiting for the one confirmation.
     pub install_all_pending: Option<Vec<&'static str>>,
+    /// The SecLists clone, waiting for its one confirmation.
+    pub clone_pending: bool,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -468,6 +470,7 @@ impl App {
             ask_before_deauth: false,
             settings_sel: 0,
             install_all_pending: None,
+            clone_pending: false,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -1580,6 +1583,34 @@ impl App {
     }
 
     /// First press: print the whole apt command and ask once. Nothing runs yet.
+    /// Clone-SecLists is a separate, explicit choice: 3.6 GB stated up front.
+    pub fn ask_clone_seclists(&mut self) {
+        if self.builder.job.is_some() {
+            return;
+        }
+        self.builder.note = Some(format!(
+            "about to clone SecLists at the pinned commit: about 3.6 GB into {} - enter starts it, esc cancels",
+            wordlist::shared_dir().join("seclists").display()
+        ));
+        self.clone_pending = true;
+    }
+
+    pub fn clone_seclists_now(&mut self) {
+        if !self.clone_pending {
+            return;
+        }
+        self.clone_pending = false;
+        if self.builder.job.is_some() {
+            return;
+        }
+        let dir = wordlist::shared_dir().join("seclists");
+        self.builder.note = Some("cloning SecLists, this takes a while".to_string());
+        self.builder.job = Some(Job::spawn(move |tx| {
+            let _ = tx.send(crate::engine::JobEvent::Line("git init, fetch one commit, checkout".to_string()));
+            wordlist::clone_pinned(&dir, "https://github.com/danielmiessler/SecLists", "b4f3f3a96fb3")
+        }));
+    }
+
     pub fn ask_install_all(&mut self) {
         let packages = tools::missing_packages(&self.tools);
         let command = tools::batch_command(&packages);
@@ -2563,9 +2594,17 @@ impl App {
                 KeyCode::Char('s') => self.refresh_sizes(),
                 KeyCode::Char('d') => self.ask_download_set(false),
                 KeyCode::Char('D') => self.ask_download_set(true),
-                KeyCode::Enter => self.download_pending_set(),
+                KeyCode::Char('C') => self.ask_clone_seclists(),
+                KeyCode::Enter => {
+                    if self.clone_pending {
+                        self.clone_seclists_now();
+                    } else {
+                        self.download_pending_set();
+                    }
+                }
                 KeyCode::Esc => {
-                    if self.builder.pending_set.take().is_some() {
+                    if self.builder.pending_set.take().is_some() || self.clone_pending {
+                        self.clone_pending = false;
                         self.builder.note = Some("nothing downloaded".to_string());
                     } else {
                         self.screen = Screen::Menu;

@@ -1101,6 +1101,12 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
             Style::new().fg(DIM),
         )));
     }
+    if app.clone_pending {
+        lines.push(Line::from(Span::styled(
+            "  enter starts the clone, esc cancels it".to_string(),
+            Style::new().fg(WARN),
+        )));
+    }
     if app.builder.pending_set.is_some() {
         lines.push(Line::from(Span::styled(
             "  enter starts the download, esc cancels it".to_string(),
@@ -1114,7 +1120,9 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
         format!("wordlists folder  {}  (0700, drop your own .txt lists here)", crate::wordlist::shared_dir().display()),
         Style::new().fg(DIM),
     )));
-    lines.push(hint("↑↓ move   space toggle   s sizes   d download   D everything   p plan   b build   esc back"));
+    lines.push(hint(
+        "↑↓ move   space toggle   s sizes   d download   D everything   C clone seclists   p plan   b build   esc back",
+    ));
     frame.render_widget(Paragraph::new(lines).block(panel(" builder ")).wrap(Wrap { trim: false }), inset(area));
 }
 

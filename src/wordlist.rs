@@ -165,6 +165,50 @@ pub fn write_hash_sidecar(path: &Path) -> Result<String, String> {
     Ok(hash)
 }
 
+/// The steps that put one repository at one commit on disk, shallow: init, add
+/// the remote, fetch that one commit, check it out. A branch name never
+/// appears, so the tree is the same every time.
+pub fn clone_steps(dir: &Path, repo_url: &str, sha: &str) -> Vec<Vec<String>> {
+    let dir = dir.display().to_string();
+    vec![
+        vec!["init".to_string(), dir.clone()],
+        vec![
+            "-C".to_string(),
+            dir.clone(),
+            "remote".to_string(),
+            "add".to_string(),
+            "origin".to_string(),
+            repo_url.to_string(),
+        ],
+        vec![
+            "-C".to_string(),
+            dir.clone(),
+            "fetch".to_string(),
+            "--depth".to_string(),
+            "1".to_string(),
+            "origin".to_string(),
+            sha.to_string(),
+        ],
+        vec!["-C".to_string(), dir, "checkout".to_string(), "FETCH_HEAD".to_string()],
+    ]
+}
+
+/// Run the clone steps in order, and say which step failed rather than just
+/// that something did.
+pub fn clone_pinned(dir: &Path, repo_url: &str, sha: &str) -> Result<String, String> {
+    for step in clone_steps(dir, repo_url, sha) {
+        let out = Command::new("git")
+            .args(&step)
+            .output()
+            .map_err(|e| format!("could not run git: {e}"))?;
+        if !out.status.success() {
+            let tail = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").to_string();
+            return Err(format!("git {} failed: {tail}", step.first().cloned().unwrap_or_default()));
+        }
+    }
+    Ok(format!("{} cloned at {sha}", dir.display()))
+}
+
 /// The API url for one folder inside a repository at a pinned commit. The
 /// branch name never appears, so the listing does not move under us.
 pub fn pinned_listing_url(repo: &str, dir: &str, sha: &str) -> String {
@@ -902,5 +946,32 @@ mod hash_tests {
         let listing = r#"[{"name":"10k-most-common-passwords.txt","download_url":"https://example/other"}]"#;
         assert_eq!(pick_from_listing(listing, "10k-most-common.txt"), None);
         assert_eq!(pick_from_listing("not json", "anything.txt"), None);
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    #[test]
+    fn the_clone_is_shallow_and_pinned_to_one_commit() {
+        let dir = Path::new("/tmp/shabaka-seclists");
+        let steps = clone_steps(dir, "https://github.com/danielmiessler/SecLists", "b4f3f3a96fb3");
+        assert_eq!(steps.len(), 4, "init, remote, fetch, checkout");
+        assert_eq!(steps[0][0], "init");
+        let fetch = steps.iter().find(|s| s.contains(&"fetch".to_string())).expect("a fetch step");
+        assert!(fetch.contains(&"--depth".to_string()), "{fetch:?}");
+        assert!(fetch.contains(&"b4f3f3a96fb3".to_string()), "{fetch:?}");
+        let checkout = steps.last().unwrap();
+        assert_eq!(checkout.last().unwrap(), "FETCH_HEAD");
+        for step in &steps {
+            assert!(
+                !step.iter().any(|arg| arg == "master" || arg == "main"),
+                "a branch name must not appear: {step:?}"
+            );
+        }
+        // the fetch has to come before the checkout
+        let fetch_at = steps.iter().position(|s| s.contains(&"fetch".to_string())).unwrap();
+        assert!(fetch_at < steps.len() - 1);
     }
 }
