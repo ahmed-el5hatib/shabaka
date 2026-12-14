@@ -13,6 +13,7 @@ mod capture;
 mod clipboard;
 mod devices;
 mod engine;
+mod help;
 mod enterprise;
 mod model;
 mod parse;

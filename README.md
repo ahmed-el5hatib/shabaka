@@ -148,6 +148,10 @@ rewrites this paragraph.
 | r | Report | the session written down, plus what to change |
 | A | Auto test | pick one network, then the whole chain runs itself |
 
+`?` on any screen shows every key that screen answers to, including the ones that work everywhere
+(`y` to copy, `?` for the list, `esc` back, `q` quit), and it takes every key while it is open so a
+stray Enter does not start something behind it. Esc or `?` closes it.
+
 `y` on any screen with a result puts it on the clipboard: the recovered passphrase on Wordlist, the
 hashcat line on Handshake and PMKID, the BSSID of the network you picked on Scan, Target and Deauth,
 the whole report on Report. It uses `wl-copy` on Wayland, otherwise `xclip`, otherwise `xsel`, and

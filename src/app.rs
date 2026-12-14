@@ -315,6 +315,7 @@ pub struct App {
     pub pass_input: Option<Input>,
     pub coverage: Vec<(String, String, Vec<i32>)>,
     pub report_text: String,
+    pub help_open: bool,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -418,6 +419,7 @@ impl App {
             pass_input: None,
             coverage: Vec::new(),
             report_text: String::new(),
+            help_open: false,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -1919,6 +1921,22 @@ impl App {
             self.should_quit = true;
             return;
         }
+        // the overlay takes every key while it is open, so a stray enter does
+        // not start something behind it
+        if self.help_open {
+            match code {
+                KeyCode::Char('?') | KeyCode::Esc => self.help_open = false,
+                _ => {}
+            }
+            return;
+        }
+        // '?' asks for the key list, unless the screen is taking text
+        let typing = self.pass_input.is_some() || self.export_input.is_some() || self.tools_pending.is_some();
+        if code == KeyCode::Char('?') && !typing {
+            self.help_open = true;
+            return;
+        }
+
         if self.screen == Screen::Menu {
             match code {
                 KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,

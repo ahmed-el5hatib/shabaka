@@ -3,7 +3,7 @@
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Cell, List, ListItem, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Screen, MENU};
@@ -82,6 +82,46 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     draw_status(frame, rows[3], app);
+
+    if app.help_open {
+        draw_help(frame, area, app);
+    }
+}
+
+fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
+    let own = crate::help::keys(app.screen);
+    let rest = crate::help::common(app.screen);
+    let rows = own.len() + rest.len() + 2;
+    let width = 66.min(area.width);
+    let height = (rows as u16 + 2).min(area.height);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    for (key, what) in own {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {:<11}", key), Style::new().fg(ACCENT)),
+            Span::styled(*what, Style::new().fg(INK)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    for (key, what) in rest {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {:<11}", key), Style::new().fg(ACCENT_DIM)),
+            Span::styled(*what, Style::new().fg(DIM)),
+        ]));
+    }
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(panel(" keys on this screen "))
+            .wrap(Wrap { trim: false })
+            .style(Style::new().bg(BG)),
+        popup,
+    );
 }
 
 fn draw_banner(frame: &mut Frame, area: Rect) {
