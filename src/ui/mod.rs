@@ -1089,11 +1089,26 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(format!("built  {}", built.display()), Style::new().fg(DIM))));
     }
     lines.push(Line::from(""));
+    if let Some(row) = app.builder.row.checked_sub(1).and_then(|i| crate::wordlist::SOURCES.get(i)) {
+        lines.push(Line::from(Span::styled(
+            format!("  what can be checked: {}", row.integrity.says()),
+            Style::new().fg(DIM),
+        )));
+    }
+    if app.builder.pending_set.is_some() {
+        lines.push(Line::from(Span::styled(
+            "  enter starts the download, esc cancels it".to_string(),
+            Style::new().fg(WARN),
+        )));
+    }
+    for line in &app.builder.fetched {
+        lines.push(Line::from(Span::styled(format!("  {line}"), Style::new().fg(INK))));
+    }
     lines.push(Line::from(Span::styled(
         format!("wordlists folder  {}  (0700, drop your own .txt lists here)", crate::wordlist::shared_dir().display()),
         Style::new().fg(DIM),
     )));
-    lines.push(hint("↑↓ move   space toggle   s sizes   d download   p plan   b build   esc back"));
+    lines.push(hint("↑↓ move   space toggle   s sizes   d download   D everything   p plan   b build   esc back"));
     frame.render_widget(Paragraph::new(lines).block(panel(" builder ")).wrap(Wrap { trim: false }), inset(area));
 }
 

@@ -184,6 +184,11 @@ pub struct BuilderState {
     pub job: Option<Job>,
     pub slot: Arc<Mutex<Option<Result<Plan, String>>>>,
     pub built: Option<PathBuf>,
+    /// Set while the size and the destinations are on screen waiting for one
+    /// confirmation. Nothing is downloaded until Enter.
+    pub pending_set: Option<wordlist::FetchPlan>,
+    /// What each source ended up as, for the summary line.
+    pub fetched: Vec<String>,
 }
 
 impl BuilderState {
@@ -200,6 +205,8 @@ impl BuilderState {
             job: None,
             slot: Arc::new(Mutex::new(None)),
             built: None,
+            pending_set: None,
+            fetched: Vec::new(),
         }
     }
     pub fn spec(&self, ssid: String) -> BuildSpec {
@@ -1481,17 +1488,68 @@ impl App {
         }
     }
 
-    pub fn download_source(&mut self, id: &'static str) {
+    /// Ask once for a whole set: the real total size, the destinations, and
+    /// nothing downloaded until Enter.
+    pub fn ask_download_set(&mut self, everything: bool) {
         if self.builder.job.is_some() {
             return;
         }
-        let Some(src) = wordlist::source(id) else { return };
-        let dest = wordlist::shared_dir().join(format!("{id}.txt"));
-        let url = src.url;
-        self.builder.note = Some(format!("downloading {}", src.label));
-        self.builder.job = Some(Job::spawn(move |_tx| {
-            let bytes = wordlist::download(url, &dest)?;
-            Ok(format!("{} downloaded, {}", id, wordlist::human_bytes(bytes)))
+        let sources = if everything {
+            let mut all = wordlist::default_set();
+            all.extend(wordlist::optional_set());
+            all
+        } else {
+            wordlist::default_set()
+        };
+        let plan = wordlist::fetch_plan(sources);
+        self.builder.note = Some(format!(
+            "about to download {} into {} - enter to start, esc to cancel",
+            plan.size_line(),
+            wordlist::shared_dir().display()
+        ));
+        self.builder.pending_set = Some(plan);
+    }
+
+    /// Enter after the question: download each source in turn, keep going when
+    /// one fails, and end with a line per source saying what it is.
+    pub fn download_pending_set(&mut self) {
+        let Some(plan) = self.builder.pending_set.take() else { return };
+        if self.builder.job.is_some() {
+            return;
+        }
+        let dir = wordlist::shared_dir();
+        let sources: Vec<(String, &'static str, &'static str, Option<u64>, String, String)> = plan
+            .sources
+            .iter()
+            .map(|s| {
+                (
+                    s.id.to_string(),
+                    s.label,
+                    s.url,
+                    s.bytes,
+                    s.integrity.says(),
+                    format!("{}.txt", s.id),
+                )
+            })
+            .collect();
+        self.builder.note = Some(format!("downloading {}", plan.size_line()));
+        self.builder.fetched.clear();
+        self.builder.job = Some(Job::spawn(move |tx| {
+            let mut summary: Vec<String> = Vec::new();
+            for (id, label, url, bytes, integrity, file) in sources {
+                let dest = dir.join(&file);
+                let _ = tx.send(crate::engine::JobEvent::Line(format!("downloading {label}")));
+                match wordlist::download_checked(url, &dest, bytes) {
+                    Ok(size) => summary.push(format!(
+                        "{label}: {} - {}",
+                        wordlist::human_bytes(size),
+                        integrity
+                    )),
+                    Err(e) => summary.push(format!("{label}: failed - {e}")),
+                }
+                let _ = id;
+            }
+            Ok(summary.join("\n"))
         }));
     }
 
@@ -2462,10 +2520,14 @@ impl App {
                 KeyCode::Char('p') => self.build_plan(),
                 KeyCode::Char('b') => self.commit_plan(),
                 KeyCode::Char('s') => self.refresh_sizes(),
-                KeyCode::Char('d') => {
-                    let ids: Vec<&'static str> = self.builder.sources.clone();
-                    if let Some(id) = ids.first() {
-                        self.download_source(id);
+                KeyCode::Char('d') => self.ask_download_set(false),
+                KeyCode::Char('D') => self.ask_download_set(true),
+                KeyCode::Enter => self.download_pending_set(),
+                KeyCode::Esc => {
+                    if self.builder.pending_set.take().is_some() {
+                        self.builder.note = Some("nothing downloaded".to_string());
+                    } else {
+                        self.screen = Screen::Menu;
                     }
                 }
                 KeyCode::Char(' ') => {

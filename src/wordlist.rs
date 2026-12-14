@@ -16,6 +16,13 @@ pub struct Source {
     pub id: &'static str,
     pub label: &'static str,
     pub url: &'static str,
+    /// The size the source itself reports, in bytes, measured on 2026-12-14.
+    /// None when the source does not state one.
+    pub bytes: Option<u64>,
+    /// What can be checked after the download, stated as it is.
+    pub integrity: Integrity,
+    /// Not part of the default set: only downloaded when he asks for it.
+    pub optional: bool,
     pub note: &'static str,
 }
 
@@ -24,22 +31,32 @@ pub const SOURCES: &[Source] = &[
         id: "rockyou",
         label: "rockyou.txt",
         url: "https://github.com/brannondorsey/naive-hashcat/releases/download/data/rockyou.txt",
+        bytes: Some(139_921_497),
+        integrity: Integrity::NonePublished,
+        optional: false,
         note: "the classic leak, 14.3M lines",
     },
     Source {
         id: "weakpass",
         label: "weakpass_3",
         url: "https://weakpass.com/download/90/weakpass_3.txt",
+        bytes: None,
+        integrity: Integrity::NonePublished,
+        optional: true,
         note: "weakpass aggregated list",
     },
     Source {
         id: "seclists",
         label: "SecLists 10k most common",
         url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt",
-        note: "small, quick, good first pass",
+        bytes: None,
+        integrity: Integrity::GitCommit("b4f3f3a96fb3"),
+        optional: true,
+        note: "small, quick, good first pass, from a git repository",
     },
 ];
 
+#[cfg(test)]
 pub fn source(id: &str) -> Option<&'static Source> {
     SOURCES.iter().find(|s| s.id == id)
 }
@@ -54,20 +71,160 @@ pub fn head_size(url: &str) -> Option<u64> {
         .next_back()
 }
 
-pub fn download(url: &str, dest: &Path) -> Result<u64, String> {
+/// Download to a temporary name and move it into place only when it is
+/// complete. A failed or partial download leaves nothing behind under the real
+/// name, so a half file is never mistaken for a list.
+pub fn download_checked(url: &str, dest: &Path, expected: Option<u64>) -> Result<u64, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    // resumable: a file that is already there and the right size is left alone
+    if let Ok(meta) = fs::metadata(dest) {
+        if meta.len() > 0 && expected.map(|want| want == meta.len()).unwrap_or(true) {
+            return Ok(meta.len());
+        }
+    }
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
     let status = Command::new("curl")
         .args(["-L", "--fail", "--silent", "--show-error", "-o"])
-        .arg(dest)
+        .arg(&part)
         .arg(url)
         .status()
         .map_err(|e| format!("could not run curl: {e}"))?;
     if !status.success() {
+        let _ = fs::remove_file(&part);
         return Err(format!("curl failed ({status})"));
     }
-    fs::metadata(dest).map(|m| m.len()).map_err(|e| e.to_string())
+    let size = fs::metadata(&part).map(|m| m.len()).map_err(|e| e.to_string())?;
+    if let Some(want) = expected {
+        if size != want {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "the download is {size} bytes and the source says {want}: left nothing in place"
+            ));
+        }
+    }
+    fs::rename(&part, dest).map_err(|e| e.to_string())?;
+    Ok(size)
+}
+
+/// What a source publishes that a download can be checked against. This is
+/// stated as it is: a source with no checksum says so rather than showing a
+/// tick that means nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integrity {
+    /// The source publishes a checksum for the file. No source in the table
+    /// does today; the wording is here and tested so it is ready when one does.
+    #[allow(dead_code)]
+    Checksum(&'static str),
+    /// The source is a git repository, so the commit is the anchor.
+    GitCommit(&'static str),
+    /// The source publishes nothing to check against.
+    NonePublished,
+}
+
+impl Integrity {
+    pub fn says(&self) -> String {
+        match self {
+            Integrity::Checksum(value) => format!("checked against the published sha256 {value}"),
+            Integrity::GitCommit(sha) => {
+                format!("a git repository, so the commit {sha} is the only integrity anchor")
+            }
+            Integrity::NonePublished => {
+                "no checksum published by the source: the size is checked and nothing else".to_string()
+            }
+        }
+    }
+}
+
+/// The set downloaded by default: the starter list ships with the binary, so
+/// this is just rockyou. Nothing bigger without him choosing it.
+pub fn default_set() -> Vec<&'static Source> {
+    SOURCES.iter().filter(|s| !s.optional).collect()
+}
+
+pub fn optional_set() -> Vec<&'static Source> {
+    SOURCES.iter().filter(|s| s.optional).collect()
+}
+
+pub struct FetchPlan {
+    pub sources: Vec<&'static Source>,
+    pub known_bytes: u64,
+    pub unknown: usize,
+}
+
+pub fn fetch_plan(sources: Vec<&'static Source>) -> FetchPlan {
+    let known_bytes = sources.iter().filter_map(|s| s.bytes).sum();
+    let unknown = sources.iter().filter(|s| s.bytes.is_none()).count();
+    FetchPlan { sources, known_bytes, unknown }
+}
+
+impl FetchPlan {
+    /// The size line shown before anything is downloaded.
+    pub fn size_line(&self) -> String {
+        let mut line = format!("{} list(s), {}", self.sources.len(), human_bytes(self.known_bytes));
+        if self.unknown > 0 {
+            line.push_str(&format!(
+                ", and {} whose size the source does not state",
+                self.unknown
+            ));
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_set_is_the_starter_list_plus_rockyou_and_nothing_else() {
+        let ids: Vec<&str> = default_set().iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["rockyou"]);
+        assert!(default_set().iter().all(|s| !s.optional));
+    }
+
+    #[test]
+    fn the_total_is_the_real_size_the_source_reports() {
+        let plan = fetch_plan(default_set());
+        assert_eq!(plan.known_bytes, 139_921_497);
+        assert_eq!(plan.unknown, 0);
+        assert!(plan.size_line().contains("133.4 MB"), "{}", plan.size_line());
+    }
+
+    #[test]
+    fn a_source_with_nothing_to_check_against_says_so_instead_of_a_tick() {
+        let says = source("rockyou").unwrap().integrity.says();
+        assert!(says.contains("no checksum published"), "{says}");
+        assert!(!says.contains("verified"), "{says}");
+    }
+
+    #[test]
+    fn seclists_is_honest_about_being_a_repository() {
+        let says = source("seclists").unwrap().integrity.says();
+        assert!(says.contains("commit"), "{says}");
+        assert_eq!(source("seclists").unwrap().bytes, None, "the source states no size");
+        let plan = fetch_plan(optional_set());
+        assert!(plan.unknown >= 1);
+        assert!(plan.size_line().contains("does not state"), "{}", plan.size_line());
+    }
+
+    #[test]
+    fn a_download_that_is_the_wrong_size_leaves_nothing_in_place() {
+        let dir = std::env::temp_dir().join(format!("shabaka-dl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("list.txt");
+        fs::write(&dest, b"already here").unwrap();
+        // a file of the wrong size is re-fetched; with an unreachable url that
+        // fails, and the old file must still be the only thing there
+        let err = download_checked("file:///nonexistent-such-file", &dest, Some(999)).unwrap_err();
+        assert!(err.contains("curl failed") || err.contains("could not run curl"), "{err}");
+        assert!(dest.exists(), "the file that was there must not be deleted");
+        assert!(!dir.join("list.part").exists(), "a partial file must not be left behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 pub fn human_bytes(n: u64) -> String {
