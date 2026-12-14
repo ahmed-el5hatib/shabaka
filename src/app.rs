@@ -2349,6 +2349,35 @@ impl App {
                 self.deauth_job = None;
                 if self.capturing {
                     self.run.mark_deauth_done();
+                    // put the card back on the channel the run needs, and say
+                    // so: a card left on another channel is what made the
+                    // capture record nothing
+                    if !self.simulated() {
+                        if let (Some(iface), Some(target)) = (
+                            self.mon.clone().or_else(|| self.iface.clone()),
+                            self.target.clone(),
+                        ) {
+                            let out = std::process::Command::new("iw")
+                                .args(["dev", &iface, "set", "channel", &target.channel.to_string()])
+                                .output();
+                            let ok = matches!(&out, Ok(o) if o.status.success());
+                            self.log(
+                                "deauth",
+                                if ok {
+                                    format!(
+                                        "channel set back to {} on {iface} for the capture",
+                                        target.channel
+                                    )
+                                } else {
+                                    format!(
+                                        "could not put {iface} back on channel {}: the capture may record nothing",
+                                        target.channel
+                                    )
+                                },
+                                ok,
+                            );
+                        }
+                    }
                 }
             }
         }
