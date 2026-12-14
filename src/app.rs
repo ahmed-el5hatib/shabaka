@@ -673,17 +673,40 @@ impl App {
             if simulated {
                 self.log("monitor", format!("(simulated) airmon-ng stop {mon}"), true);
             } else {
-                let _ = std::process::Command::new("airmon-ng").args(["stop", &mon]).output();
-                self.log("monitor", format!("airmon-ng stop {mon}"), true);
+                // airmon-ng's exit status is not the claim. Ask the system what
+                // the interface is now, and say that instead of "stopped".
+                let out = std::process::Command::new("airmon-ng").args(["stop", &mon]).output();
+                let tail = match &out {
+                    Ok(o) => format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    ),
+                    Err(e) => e.to_string(),
+                };
+                let after = crate::probe::interface_state(&mon);
+                let (message, ok) = handback_message(&mon, &after, &tail);
+                self.log("monitor", message, ok);
             }
             if self.nm_released {
                 if let Some(iface) = self.iface.clone() {
                     if !simulated {
-                        let _ = std::process::Command::new("nmcli")
+                        let out = std::process::Command::new("nmcli")
                             .args(["device", "set", &iface, "managed", "yes"])
                             .output();
+                        let ok = matches!(&out, Ok(o) if o.status.success());
+                        self.log(
+                            "network-manager",
+                            if ok {
+                                format!("nmcli reports {iface} handed back to NetworkManager")
+                            } else {
+                                format!("nmcli could not hand {iface} back: run sudo nmcli device set {iface} managed yes")
+                            },
+                            ok,
+                        );
+                    } else {
+                        self.log("network-manager", format!("(simulated) {iface} handed back"), true);
                     }
-                    self.log("network-manager", format!("{iface} handed back to NetworkManager"), true);
                     self.nm_released = false;
                 }
             }
@@ -3046,5 +3069,71 @@ mod auto_cold_start_tests {
     #[test]
     fn networks_on_screen_mean_the_run_can_begin() {
         assert_eq!(auto_need(false, true, false), AutoNeed::Ready);
+    }
+}
+
+/// What to say after asking airmon-ng to stop a monitor interface: the state
+/// the system reports, never the state we asked for.
+pub fn handback_message(
+    mon: &str,
+    after: &crate::probe::InterfaceState,
+    tool_text: &str,
+) -> (String, bool) {
+    use crate::probe::InterfaceState;
+    match after {
+        InterfaceState::Missing => {
+            (format!("{mon} is gone, so the adapter is out of monitor mode"), true)
+        }
+        InterfaceState::Monitor => (
+            format!("{mon} is still a monitor interface: airmon-ng stop did not take effect"),
+            false,
+        ),
+        InterfaceState::Managed => (format!("{mon} is back to managed mode"), true),
+        InterfaceState::Other(kind) => (format!("{mon} is now type {kind}"), true),
+        InterfaceState::Unknown(why) => (
+            format!(
+                "could not read what {mon} is now ({why}); airmon-ng said: {}",
+                tool_text.lines().rev().take(1).collect::<Vec<_>>().join(" ")
+            ),
+            false,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod handback_tests {
+    use super::*;
+    use crate::probe::InterfaceState;
+
+    #[test]
+    fn a_stopped_interface_is_reported_gone_not_stopped() {
+        let (msg, ok) = handback_message("wlan1mon", &InterfaceState::Missing, "");
+        assert!(ok);
+        assert!(msg.contains("gone"), "{msg}");
+    }
+
+    #[test]
+    fn an_interface_still_in_monitor_mode_is_not_called_restored() {
+        let (msg, ok) = handback_message("wlan1mon", &InterfaceState::Monitor, "");
+        assert!(!ok, "still monitor is not a success");
+        assert!(msg.contains("still a monitor interface"), "{msg}");
+    }
+
+    #[test]
+    fn a_managed_interface_is_reported_as_managed() {
+        let (msg, ok) = handback_message("wlan1", &InterfaceState::Managed, "");
+        assert!(ok);
+        assert!(msg.contains("managed"), "{msg}");
+    }
+
+    #[test]
+    fn an_unreadable_state_is_not_a_success() {
+        let (msg, ok) = handback_message(
+            "wlan1mon",
+            &InterfaceState::Unknown("iw is not installed".to_string()),
+            "airmon-ng: whatever",
+        );
+        assert!(!ok);
+        assert!(msg.contains("iw is not installed"), "{msg}");
     }
 }
