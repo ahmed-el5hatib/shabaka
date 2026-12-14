@@ -605,24 +605,14 @@ impl Real {
     }
 
     pub fn deauth(&mut self, iface: &str, bssid: &str, ssid: &str, client: Option<String>, frames: u32) -> Job {
+        let args = deauth_args(bssid, ssid, client.as_deref(), frames, iface);
         let mut cmd = Command::new(&self.aireplay);
-        cmd.arg("--deauth")
-            .arg(frames.to_string())
-            .arg("-a")
-            .arg(bssid)
-            .arg("-e")
-            .arg(ssid);
-        if let Some(c) = client.clone() {
-            cmd.arg("-c").arg(c);
-        }
-        // a card that is not on the target channel exits 1 without sending,
-        // and --ignore-negative-one keeps the "negative one" channel noise out
-        // of the way while the card settles
-        cmd.arg("--ignore-negative-one").arg(iface);
-        let ran = format!(
-            "aireplay-ng --deauth {frames} -a {bssid} -e {ssid}{} --ignore-negative-one {iface}",
-            client.map(|c| format!(" -c {c}")).unwrap_or_default()
-        );
+        // -e essid is not a deauth option: aireplay-ng documents it for fake
+        // auth, and the deauth attack takes -a, -c and the general options.
+        // --ignore-negative-one keeps the "negative one" channel noise out of
+        // the way while the card settles.
+        cmd.args(&args);
+        let ran = format!("aireplay-ng {}", args.join(" "));
         Job::spawn(move |tx| {
             let mut child = stream(&mut cmd, &tx)?;
             let status = child.wait().map_err(|e| e.to_string())?;
@@ -1254,6 +1244,26 @@ struct EntProc {
     child: Child,
     log: PathBuf,
     err: PathBuf,
+}
+
+/// The deauth attack's argument vector, built in one place so a test can read
+/// it. aireplay-ng's own option table puts `-e essid` under the fake auth attack;
+/// the deauth attack documents -a, -c and the general options only.
+fn deauth_args(bssid: &str, ssid: &str, client: Option<&str>, frames: u32, iface: &str) -> Vec<String> {
+    let _ = ssid;
+    let mut out: Vec<String> = vec![
+        "--deauth".to_string(),
+        frames.to_string(),
+        "-a".to_string(),
+        bssid.to_string(),
+    ];
+    if let Some(c) = client {
+        out.push("-c".to_string());
+        out.push(c.to_string());
+    }
+    out.push("--ignore-negative-one".to_string());
+    out.push(iface.to_string());
+    out
 }
 
 /// The monitor interface's own address, which fake auth has to carry.
@@ -2347,5 +2357,23 @@ mod potfile_tests {
     fn an_empty_potfile_has_no_passphrase() {
         assert_eq!(passphrase_from_potfile(""), None);
         assert_eq!(passphrase_from_potfile("\n\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod deauth_args_tests {
+    use super::*;
+
+    #[test]
+    fn the_deauth_vector_carries_only_options_the_deauth_attack_takes() {
+        let args = deauth_args("5C:A6:E6:1B:22:0A", "Ahmed", Some("F0:18:98:11:22:33"), 8, "wlan0mon");
+        assert_eq!(args[0], "--deauth");
+        assert!(args.contains(&"-a".to_string()));
+        assert!(args.contains(&"-c".to_string()));
+        assert!(
+            !args.contains(&"-e".to_string()),
+            "the deauth attack is given -e, which aireplay-ng documents for fake auth: {args:?}"
+        );
+        assert_eq!(args.last().unwrap(), "wlan0mon");
     }
 }
