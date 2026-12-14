@@ -101,7 +101,7 @@ fn draw_subtitle(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled("  ·  ", Style::new().fg(ACCENT_DIM)),
         Span::styled(
             if app.simulated() {
-                "simulated engine".to_string()
+                "demo".to_string()
             } else if suite {
                 "toolchain ready".to_string()
             } else {
@@ -1285,7 +1285,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     let left_colour = if app.message.is_some() { WARN } else { Color::Rgb(150, 160, 160) };
     let right = format!(
         "{} · {}",
-        if app.simulated() { "simulated" } else { "real" },
+        if app.simulated() { "demo" } else { "real" },
         app.probe.summary()
     );
     let width = area.width as usize;

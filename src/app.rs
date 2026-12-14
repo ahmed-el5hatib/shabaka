@@ -428,7 +428,7 @@ impl App {
             app.probe
                 .notes
                 .insert(0, "(simulated) the adapter and toolchain on this screen are synthetic".to_string());
-            app.message = Some("simulated engine: no radio is touched".to_string());
+            app.message = Some("demo mode: no radio is touched, every number is generated".to_string());
         }
         app
     }

@@ -117,10 +117,12 @@ At the end the adapter must be back in managed mode. If it is not:
 
 ## The screens
 
-Every screenshot below is the real binary in a real terminal, driven with real key presses
-under a virtual display. They come from `--sim`, because the machine this was built on has no
-wireless card: the status bar says "simulated engine" in each one, and the numbers are the
-simulated ones.
+<!-- screenshots:begin -->
+Every screenshot below is the real binary in a real terminal, driven with real key presses under a
+virtual display. They come from the built-in demo engine until the first run on a wireless card:
+`sudo ./scripts/capture-screenshots.sh --ssid <your network>` replaces them with real captures and
+rewrites this paragraph.
+<!-- screenshots:end -->
 
 | key | screen | what it does |
 | --- | --- | --- |
@@ -328,6 +330,19 @@ finding per thing the run proved, each with the change that fixes it. Up and dow
 ![The report, evidence section](docs/screenshots/report.png)
 
 ![The report, findings and fixes](docs/screenshots/report-findings.png)
+
+### Capturing these on your own machine
+
+```
+sudo ./scripts/capture-screenshots.sh --ssid "YourNetwork"            # passive screens
+sudo ./scripts/capture-screenshots.sh --ssid "YourNetwork" --active   # and the active ones
+```
+
+It builds, opens a virtual display, drives the real engine with real key presses, writes the
+PNGs over the ones in `docs/screenshots/`, records which came from a real run in
+`docs/screenshots/SOURCES.tsv`, rewrites the paragraph above, and commits. `--active` sends
+frames at your own access point and puts a second network on the air with its name, so it
+counts down for eight seconds first. Every exit path sends SIGTERM, which restores the adapter.
 
 ## The capture step, which is the point
 
