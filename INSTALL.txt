@@ -3,36 +3,33 @@ Generated from the Install section of README.md; edit that, not this.
 
 
 No Rust toolchain needed: the release binary is static. Five commands, in this order, from a fresh
-shell. Each one starts with `cd`, so it also works pasted into a new terminal on its own. The
-release is [v0.3.0](https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.3.0).
+shell. None of them names a version: each asks GitHub for the newest release and works from that, so
+these lines do not go stale when a new build is published. Each starts with `cd`, so it also works
+pasted into a new terminal on its own. All they need is `curl` and `tar`, which every Kali has.
 
-1. Download and extract
+1. Download and extract the newest release
 
-mkdir -p ~/shabaka && cd ~/shabaka && curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz && tar xzf shabaka-0.3.0-x86_64-linux.tar.gz
+mkdir -p ~/shabaka && cd ~/shabaka && url=$(curl -fsSL https://api.github.com/repos/ahmed-el5hatib/shabaka/releases/latest | grep -o 'https://[^"]*x86_64-linux\.tar\.gz' | head -1) && curl -fsSLO "$url" && tar xzf "$(basename "$url")"
 
-That leaves `~/shabaka/shabaka-0.3.0/` holding the binary `shabaka`, this README, and `INSTALL.txt`
-(these same steps as plain text). It is built for `x86_64-unknown-linux-musl`, so it is statically
-linked and has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer kernel.
+That leaves `~/shabaka/shabaka-<version>/` holding the binary `shabaka`, this README and
+`INSTALL.txt`. The binary is built for `x86_64-unknown-linux-musl`, so it is statically linked and
+has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer kernel.
 
 2. Verify the checksum
 
-cd ~/shabaka && curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz.sha256 && sha256sum -c shabaka-0.3.0-x86_64-linux.tar.gz.sha256
+cd ~/shabaka && sha=$(curl -fsSL https://api.github.com/repos/ahmed-el5hatib/shabaka/releases/latest | grep -o 'https://[^"]*x86_64-linux\.tar\.gz\.sha256' | head -1) && curl -fsSLO "$sha" && sha256sum -c "$(basename "$sha")"
 
-It must print:
-
-shabaka-0.3.0-x86_64-linux.tar.gz: OK
-
-If it prints `FAILED`, the download is truncated or was replaced. Delete both files, run the two
-commands again, and do not run the binary.
+It must print `<tarball name>: OK`. If it prints `FAILED`, the download is truncated or was
+replaced: delete both files, run the two commands again, and do not run the binary.
 
 3. See what this machine has
 
-cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --probe
+cd ~/shabaka/shabaka-*/ && sudo ./shabaka --probe
 
 `--probe` prints the environment report and exits. This is the real output from a machine with no
-wireless card and none of the tools installed:
+wireless card and none of the tools installed (the version line is whatever build you downloaded):
 
-shabaka 0.3.0 preflight
+shabaka 0.3.4 preflight
 kernel: 7.3.4
 
 adapters
@@ -67,7 +64,7 @@ that step fixes, so before-and-after is a real check rather than a guess.
 
 4. Start it
 
-cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka
+cd ~/shabaka/shabaka-*/ && sudo ./shabaka
 
 Preflight is the first screen. It should show `[ ok ]` on adapter, monitor mode, toolchain and
 privileges. The header shows the version you are running. "First run, step by step" below walks the
@@ -75,20 +72,20 @@ rest of the flow, screen by screen.
 
 To walk every screen with no radio at all, each step marked simulated:
 
-cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --sim
+cd ~/shabaka/shabaka-*/ && sudo ./shabaka --sim
 
 5. Update it later
 
-cd ~/shabaka/shabaka-0.3.0 && ./shabaka --update
+cd ~/shabaka/shabaka-*/ && ./shabaka --update
 
-It asks GitHub for the latest release, and when that release is newer it downloads the tarball,
-checks it against the published `.sha256`, and only then replaces the binary: the new one is written
-beside the old one and renamed into place, so a failed download, a wrong checksum or a full disk
-leaves the build you were running untouched. When the checksums differ it refuses and prints both.
-It needs no `sudo` when the binary sits in a folder you own, and it says so plainly, with the
-command to run, when it does. It prints the version it moved from and to. The copy that is running
-keeps running the old build; the next start is the new one. The same check is `u` on the tools
-screen.
+From this version onward this is the only step: it asks GitHub for the newest release, and when that
+release is newer it downloads the tarball, checks it against the published `.sha256`, and only then
+replaces the binary. The new one is written beside the old one and renamed into place, so a failed
+download, a wrong checksum or a full disk leaves the build you were running untouched. When the
+checksums differ it refuses and prints both. It needs no `sudo` when the binary sits in a folder you
+own, and it says so plainly, with the command to run, when it does. It prints the version it moved
+from and to. The copy that is running keeps running the old build; the next start is the new one.
+The same check is `u` on the tools screen.
 
 The aircrack-ng tools
 
@@ -109,7 +106,7 @@ sudo apt install -y aircrack-ng
 
 Then check what arrived:
 
-cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka --probe
+cd ~/shabaka/shabaka-*/ && sudo ./shabaka --probe
 
 Troubleshooting
 
@@ -129,10 +126,10 @@ sudo apt install -y aircrack-ng
   line you can comment out.
 
 `shabaka: command not found` after extracting. The binary is inside the extracted folder, not on
-`PATH`. Run it by path: `cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka`.
+`PATH`. Run it by path: `cd ~/shabaka/shabaka-*/ && sudo ./shabaka`.
 
 "not root" in the status bar. Monitor mode and anything that sends frames need root:
-`cd ~/shabaka/shabaka-0.3.0 && sudo ./shabaka`.
+`cd ~/shabaka/shabaka-*/ && sudo ./shabaka`.
 
 `Error opening terminal`, or the screen stays blank when it is run from a script. It is a
 full-screen terminal app and needs a real TTY. Run it in a terminal window, not through a pipe or a
@@ -140,6 +137,10 @@ cron job. `--audit` is the mode built for cron.
 
 A 5 GHz network is missing from the scan. Check the cards table (`u`). A 2.4 GHz only card, the
 RT3070 for instance, cannot see 5 GHz at all, and the scan will not list what the card cannot hear.
+
+The install line above fails with a rate limit from GitHub. The releases API allows a few
+requests an hour per address. `curl -fsSL https://api.github.com/repos/ahmed-el5hatib/shabaka/releases/latest`
+shows what it said; waiting a few minutes is enough.
 
 The apt commands in this section were not run in the environment this project was built in, which
 had no package manager and no wireless card. They are the standard commands for the failures
