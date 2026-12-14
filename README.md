@@ -62,9 +62,9 @@ Three commands, no toolchain:
 
 ```
 curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz
+curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz.sha256
 sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256   # 4b409e27...2bedd
-tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0
-sudo ./shabaka
+tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0 && sudo ./shabaka
 ```
 
 The binary is statically linked (musl), so it has no glibc floor: any x86_64 Linux with a 3.2 or
