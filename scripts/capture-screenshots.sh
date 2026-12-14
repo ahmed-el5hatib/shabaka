@@ -274,10 +274,9 @@ if begin in text and end in text:
         block = (
             begin + "\n"
             "Every screenshot below is the real binary in a real terminal, driven with real key presses under a\n"
-            "virtual display. **These were captured from the simulated engine** (`--sim`), because the machine\n"
-            "this was built on has no wireless card: the status bar says \"simulated engine\" in each one.\n"
-            "`sudo ./scripts/capture-screenshots.sh --ssid <your network>` replaces them with real captures on a\n"
-            "machine with a card.\n"
+            "virtual display. They come from the built-in demo engine until the first run on a wireless card:\n"
+            "`sudo ./scripts/capture-screenshots.sh --ssid <your network>` replaces them with real captures and\n"
+            "rewrites this paragraph.\n"
             + end
         )
     text = text[: text.index(begin)] + block + text[text.index(end) + len(end):]
