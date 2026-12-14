@@ -58,27 +58,45 @@ WPA2-Enterprise, where there is no shared passphrase to capture at all.
 
 ## Install
 
-Three commands, no toolchain:
+No Rust toolchain needed. Two parts: get the binary, then install the tools it drives. Every
+command below is meant to be copied in the order it appears, into one terminal, from a fresh shell.
 
-```
+### 1. Get the prebuilt binary
+
+The binary is on the release page for this version:
+
+    https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.2.0
+
+It is built from this repository at the `v0.2.0` tag with the `x86_64-unknown-linux-musl` target,
+so it is statically linked and has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer
+kernel. The release carries two files, the tarball and its `.sha256`.
+
+```bash
+mkdir -p ~/shabaka && cd ~/shabaka
 curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz
 curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz.sha256
-sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256   # 4b409e27...2bedd
-tar xzf shabaka-0.2.0-x86_64-linux.tar.gz && cd shabaka-0.2.0
-sudo ./shabaka --probe     # what this machine can actually do, then exit
-sudo ./shabaka             # the app
+sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256
+tar xzf shabaka-0.2.0-x86_64-linux.tar.gz
+cd shabaka-0.2.0
 ```
 
-The binary is statically linked (musl), so it has no glibc floor: any x86_64 Linux with a 3.2 or
-newer kernel. The tarball holds the binary, this README and an `INSTALL.txt`. The `.sha256` file is
-on the same release page.
+`sha256sum -c` must print:
+
+```
+shabaka-0.2.0-x86_64-linux.tar.gz: OK
+```
+
+If it prints `FAILED`, the download is truncated or was replaced. Delete both files, download them
+again, and do not run the binary.
+
+That folder now holds `shabaka`, this README, and `INSTALL.txt` (these same steps as plain text).
+The binary is not on `PATH`; run it by path from inside that folder.
 
 What it still needs at runtime:
 
 - **Root**, for monitor mode and for anything that sends frames.
-- **The aircrack-ng suite**: `airmon-ng`, `airodump-ng`, `aireplay-ng`, `aircrack-ng`. In the app,
-  `o` for Tools then `i` prints the whole `sudo apt install -y ...` line and installs everything
-  missing in one apt call.
+- **The aircrack-ng suite**: `airmon-ng`, `airodump-ng`, `aireplay-ng`, `aircrack-ng`. Step 3
+  installs them.
 - **Optional, used when present**: `hcxdumptool` + `hcxtools` (PMKID, hashcat 22000 export),
   `reaver`/`wash`/`bully` (WPS), `hostapd-wpe` + `asleap` (enterprise), `hashcat`, `nmcli`. The
   portal test needs `hostapd` and nothing else.
@@ -87,58 +105,132 @@ What it still needs at runtime:
   verified by me". A 2.4 GHz only card, an RT3070 for instance, will not see 5 GHz networks at all,
   and that is the card rather than the tool.
 
-### Install the tools, in one apt call
+### 2. See what this machine is missing
 
-Inside the app, `o` for Tools then `i` prints the whole command and runs it after one Enter:
-
-```
-sudo apt install -y aircrack-ng hcxdumptool hcxtools reaver bully hostapd-wpe asleap wifite bettercap mdk4 kismet hashcat network-manager iw rfkill
-```
-
-That is the same line the screen shows, built from the tools table, with each package named once. It
-is the app that runs it, so nothing here is a command this project invented. Check what arrived with
-`--probe`:
-
-```
+```bash
 sudo ./shabaka --probe
 ```
 
-### Troubleshooting
+`--probe` prints the environment report and exits. This is the real output from a machine with no
+wireless card and none of the tools installed, captured without `sudo`:
+
+```
+shabaka 0.2.0 preflight
+kernel: 7.3.4
+
+adapters
+  none
+
+toolchain
+  airmon-ng    missing
+  airodump-ng  missing
+  aireplay-ng  missing
+  aircrack-ng  missing
+  iw           missing
+  rfkill       missing
+
+privileges
+  root=false  capeff=0x0
+
+notes
+  - no wireless adapter on this machine
+  - iw is not installed, so monitor-mode support cannot be read
+  - no capabilities in this process, so monitor mode and raw capture cannot start
+  - missing tools: airmon-ng, airodump-ng, aireplay-ng, aircrack-ng, iw, rfkill
+```
+
+A good answer on a Kali machine with a card plugged in has all four of these:
+
+- an adapter listed under `adapters`, with its driver, its chipset and `monitor mode: supported`;
+- the four aircrack-ng tools under `toolchain` with a path beside each, not `missing`;
+- `root=true` under `privileges` (that is what `sudo` buys);
+- a `notes` list with nothing in it naming a missing tool.
+
+Run the same command again after step 3. The `missing` lines are exactly what step 3 fixes, so
+before-and-after is a real check rather than a guess.
+
+### 3. Install the tools
+
+One apt call installs every package in the tools table, each named once:
+
+```bash
+sudo apt update
+sudo apt install -y aircrack-ng hcxdumptool hcxtools reaver bully hostapd-wpe asleap wifite bettercap mdk4 kismet hashcat network-manager iw rfkill
+```
+
+That is the same line the app builds itself from its tools table, so it is not a command this
+project invented. Inside the app, `o` opens Tools and `i` prints that exact command and runs it
+after one Enter, asking apt only for what is actually missing. Use whichever suits you; the package
+list is identical.
+
+If you only want the main flow to work, the aircrack-ng suite is the only hard requirement:
+
+```bash
+sudo apt install -y aircrack-ng
+```
+
+Then check what arrived:
+
+```bash
+sudo ./shabaka --probe
+```
+
+### 4. Troubleshooting
 
 **apt fails on one repository while the rest work.** The output names a mirror and says something
 like "Failed to fetch ... Connection failed" or "404", then apt gives up on the whole run.
 
-- What it is: one mirror listed in `/etc/apt/sources.list` (or a file under
-  `/etc/apt/sources.list.d/`) is down or has moved. It is not a broken network and not a missing
+- What it is: one mirror listed in `/etc/apt/sources.list`, or in a file under
+  `/etc/apt/sources.list.d/`, is down or has moved. It is not a broken network and not a missing
   package, which is why the same command works for other people.
-- What to do: open that file, put a `#` at the start of the line naming that mirror, then
+- What to do: find the line naming that mirror, put a `#` at the start of it, then
 
-```
+```bash
 sudo apt update
 sudo apt install -y aircrack-ng
 ```
 
-  Once it works, remove the `#` when the mirror is back, or replace that mirror with another from
-  your distribution's list.
+  When the mirror is back, remove the `#`, or replace that mirror with another from your
+  distribution's list. `grep -rn "^deb" /etc/apt/sources.list /etc/apt/sources.list.d/` shows every
+  line you can comment out.
 
 **`shabaka: command not found` after extracting.** The binary is inside the extracted folder, not on
-`PATH`. Run it by path: `sudo ./shabaka` from inside `shabaka-0.2.0/`.
+`PATH`. Run it by path: `sudo ./shabaka` from inside `~/shabaka/shabaka-0.2.0/`.
 
 **"not root" in the status bar.** Monitor mode and anything that sends frames need root:
 `sudo ./shabaka`.
 
+**`Error opening terminal`, or the screen stays blank when it is run from a script.** It is a
+full-screen terminal app and needs a real TTY. Run it in a terminal window, not through a pipe or a
+cron job. `--audit` is the mode built for cron.
+
 **A 5 GHz network is missing from the scan.** Check the cards table (`u`). A 2.4 GHz only card, the
 RT3070 for instance, cannot see 5 GHz at all, and the scan will not list what the card cannot hear.
 
-None of the apt steps in this section were run in the environment this project was built in, which
-had no package manager and no card. They are the standard commands for the failures described, and
-the app prints the same install line itself before running it.
+The apt commands in this section were not run in the environment this project was built in, which
+had no package manager and no wireless card. They are the standard commands for the failures
+described, and the app prints the same install line itself before running it.
+
+### 5. Start it
+
+```bash
+sudo ./shabaka
+```
+
+Preflight is the first screen. It should show `[ ok ]` on adapter, monitor mode, toolchain and
+privileges. "First run, step by step" below walks the rest of the flow, screen by screen.
+
+To walk every screen with no radio at all, each step marked simulated:
+
+```bash
+sudo ./shabaka --sim
+```
 
 ### Build from source instead
 
-For anyone who wants it, or wants to change something:
+For anyone who wants to change something, or cannot use the binary:
 
-```
+```bash
 git clone https://github.com/ahmed-el5hatib/shabaka
 cd shabaka
 cargo build --release
@@ -149,14 +241,14 @@ That build links against the glibc on the machine that builds it, so a binary bu
 distribution will not start on an older one. The release binary is built for
 `x86_64-unknown-linux-musl`, which is what makes it static; that needs the musl target:
 
-```
+```bash
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-Flags:
+## Flags
 
-```
+```bash
 --sim      walk every screen with no radio; every step is marked simulated
 --probe    print what this machine can actually do and exit
 --audit    scan the LAN, diff the stored baseline, write a report, exit (for cron)
@@ -164,7 +256,9 @@ Flags:
 --help     usage
 ```
 
-Tests: `cargo test --release`. The suite covers the airodump CSV, aircrack output, wash and reaver
+## Tests
+
+`cargo test --release`. The suite covers the airodump CSV, aircrack output, wash and reaver
 parsers, the pcap reader, the PMF and RSN readers, four-way handshake classification, the capture
 strategy, the auto strategy, WPS path order, WPA3 posture, WEP IV counting, hostapd-wpe config
 rewrite and log parsing, the portal page and hit tally, rogue access point detection, the wordlist
@@ -174,9 +268,12 @@ hook and the SIGTERM path restore the adapter.
 
 ## First run, step by step
 
-1. `sudo ./target/release/shabaka --probe`. You want: an adapter listed, "monitor mode:
+These are the commands from the prebuilt binary. If you built from source instead, it is
+`./target/release/shabaka` in the clone; everything else is the same.
+
+1. `sudo ./shabaka --probe`. You want: an adapter listed, "monitor mode:
    supported", the four aircrack-ng tools found, `root=true`.
-2. `sudo ./target/release/shabaka`. The Preflight screen should show `[ ok ]` on adapter,
+2. `sudo ./shabaka`. The Preflight screen should show `[ ok ]` on adapter,
    monitor mode, toolchain and privileges.
 3. `a` Adapters, Enter. The adapter is marked selected.
 4. `m` Monitor mode, Enter. The monitor interface name appears (usually `wlan0mon`), and
