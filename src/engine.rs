@@ -1227,9 +1227,19 @@ pub struct EntStatus {
     pub note: String,
 }
 
+/// The stdout and stderr handles for a daemon we start. They are separate files:
+/// two handles on one file share a file offset and overwrite each other's bytes,
+/// which is how a hostapd log lost the MSCHAPv2 exchange asleap needs.
+fn log_pair(log: &Path, err: &Path) -> std::io::Result<(fs::File, fs::File)> {
+    let out = fs::File::create(log)?;
+    let errf = fs::File::create(err)?;
+    Ok((out, errf))
+}
+
 struct EntProc {
     child: Child,
     log: PathBuf,
+    err: PathBuf,
 }
 
 /// The monitor interface's own address, which fake auth has to carry.
@@ -1282,9 +1292,9 @@ impl Real {
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let prefix = folder.join("wep");
         let log = folder.join("airodump.log");
-        let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new("airodump-ng");
+        let err = folder.join("airodump.err");
+        let (handle, handle2) = log_pair(&log, &err).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(&self.airodump);
         // airodump-ng takes the interface positionally; -i means something else
         // there, so the WEP capture used to be pointed at nothing
         cmd.arg("-w")
@@ -1398,8 +1408,8 @@ impl Real {
     pub fn start_enterprise(&mut self, conf: &Path) -> Result<(), String> {
         self.stop_enterprise();
         let log = conf.with_extension("log");
-        let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
+        let err = conf.with_extension("err");
+        let (handle, handle2) = log_pair(&log, &err).map_err(|e| e.to_string())?;
         let child = Command::new("hostapd-wpe")
             .arg(conf)
             .stdout(Stdio::from(handle))
@@ -1407,7 +1417,7 @@ impl Real {
             .stdin(Stdio::null())
             .spawn()
             .map_err(|e| format!("could not start hostapd-wpe: {e}"))?;
-        self.ent = Some(EntProc { child, log });
+        self.ent = Some(EntProc { child, log, err });
         Ok(())
     }
 
@@ -1661,8 +1671,8 @@ impl Real {
         let conf = folder.join("hostapd.conf");
         fs::write(&conf, crate::portal::ap_config(ssid, channel, iface)).map_err(|e| e.to_string())?;
         let log = folder.join("hostapd.log");
-        let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
+        let err = folder.join("hostapd.err");
+        let (handle, handle2) = log_pair(&log, &err).map_err(|e| e.to_string())?;
         let child = Command::new("hostapd")
             .arg(&conf)
             .stdout(Stdio::from(handle))
@@ -1672,7 +1682,7 @@ impl Real {
             .map_err(|e| format!("could not start hostapd: {e}"))?;
         let portal = crate::portal::Portal::start(80)?;
         self.portal = Some(portal);
-        self.portal_ap = Some(EntProc { child, log });
+        self.portal_ap = Some(EntProc { child, log, err });
         Ok(())
     }
 
@@ -2236,5 +2246,39 @@ mod our_mac_tests {
             None,
             "a made-up address would go into fake auth and arp replay"
         );
+    }
+}
+
+#[cfg(test)]
+mod log_pair_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_daemons_stdout_and_stderr_do_not_overwrite_each_other() {
+        let dir = std::env::temp_dir().join(format!("shabaka-logpair-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let log = dir.join("hostapd.log");
+        let err = dir.join("hostapd.err");
+        let (mut out, mut errf) = log_pair(&log, &err).unwrap();
+        for i in 0..200 {
+            writeln!(out, "stdout line {i} ......................................................").unwrap();
+            writeln!(errf, "stderr line {i} ......................................................").unwrap();
+        }
+        drop(out);
+        drop(errf);
+        let said = fs::read_to_string(&err).unwrap_or_default();
+        assert!(
+            said.contains("stderr line 199"),
+            "the daemon's stderr did not survive in its own file: {:?}",
+            said.chars().take(120).collect::<String>()
+        );
+        let logged = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            logged.contains("stdout line 199"),
+            "the daemon's stdout did not survive: {:?}",
+            logged.chars().take(120).collect::<String>()
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
