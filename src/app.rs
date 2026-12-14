@@ -543,6 +543,33 @@ impl App {
     /// right now. None when there is not one, with the reason on the message
     /// line, so a tool is never handed the managed interface and left to fail
     /// with an ioctl error that reads like a tool problem.
+    /// One radio cannot be owned twice. Stop our own scan and capture, and any
+    /// other airodump-ng on this interface, before a tool that wants the whole
+    /// radio starts. A second owner is how a capture runs and records nothing.
+    fn free_the_radio(&mut self, iface: &str, what: &str) {
+        if self.scanning {
+            self.stop_scan();
+            self.log(
+                "radio",
+                format!("stopped the scan before {what}: one radio cannot do both"),
+                true,
+            );
+        }
+        if self.capturing {
+            self.stop_capture();
+            self.log(
+                "radio",
+                format!("stopped the capture before {what}: one radio cannot do both"),
+                true,
+            );
+        }
+        if !self.simulated() {
+            for note in self.engine.free_radio(iface) {
+                self.log("radio", note, true);
+            }
+        }
+    }
+
     fn monitor_for(&mut self, step: &str, action: &str) -> Option<String> {
         if self.simulated() {
             return self.mon.clone().or_else(|| self.iface.clone());
@@ -1152,6 +1179,7 @@ impl App {
         let Some(iface) = self.monitor_for("pmkid", "the PMKID capture") else {
             return;
         };
+        self.free_the_radio(&iface, "the PMKID capture");
         let dir = self.session.dir.clone();
         self.log("pmkid", format!("hcxdumptool on {iface}"), true);
         self.pmkid_note = Some("listening".to_string());
@@ -1163,6 +1191,7 @@ impl App {
         let Some(iface) = self.monitor_for("wps", "the WPS check") else {
             return;
         };
+        self.free_the_radio(&iface, "the WPS check");
         self.log("wps", format!("wash on {iface}"), true);
         self.wps_job = Some(self.engine.wps(&iface));
     }
@@ -4125,6 +4154,14 @@ mod monitor_guard_tests {
         App::new(probe, session, Engine::new(false))
     }
 
+    fn app_running() -> App {
+        let probe = crate::probe::Probe::run();
+        let session = crate::session::Session::new("test").unwrap();
+        let mut app = App::new(probe, session, Engine::new(true));
+        app.iface = Some("wlan0".to_string());
+        app
+    }
+
     fn says_monitor(app: &App) -> bool {
         let said = app.message.clone().unwrap_or_default().to_lowercase();
         said.contains("monitor")
@@ -4141,6 +4178,24 @@ mod monitor_guard_tests {
             "hcxdumptool was started on an interface that is not in monitor mode"
         );
         assert!(says_monitor(&app), "the reason did not name monitor mode: {:?}", app.message);
+    }
+
+    #[test]
+    fn the_pmkid_leg_stops_the_scan_that_holds_the_radio() {
+        let mut app = app_running();
+        app.mon = Some("wlan0mon".to_string());
+        app.scanning = true;
+        app.run_pmkid();
+        assert!(!app.scanning, "the scan was left running while hcxdumptool took the radio");
+    }
+
+    #[test]
+    fn the_wash_leg_stops_the_capture_that_holds_the_radio() {
+        let mut app = app_running();
+        app.mon = Some("wlan0mon".to_string());
+        app.capturing = true;
+        app.run_wps();
+        assert!(!app.capturing, "the capture was left running while wash took the radio");
     }
 
     #[test]
