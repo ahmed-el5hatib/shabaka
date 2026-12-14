@@ -20,16 +20,22 @@ pub struct Facts {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Tools and wordlists, before anything touches the radio.
+    Prepare,
     EnableMonitor,
     StartScan,
     WaitScan,
     LockTarget,
+    /// PMKID first: it needs no client and sends nothing at the network.
+    RunPmkid,
     StartCapture,
     /// Where the chain decides about frames at this network: the strategy
     /// answers it from evidence, and the only time it stops to ask is when the
     /// "ask before deauth" setting is turned on.
     AskDeauth,
     WaitCapture,
+    /// Only when the access point says WPS is on.
+    RunWps,
     RunWordlist,
     WriteReport,
     Restore,
@@ -39,13 +45,16 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
+            Action::Prepare => "check the tools and the wordlists, install what is missing",
             Action::EnableMonitor => "put the adapter in monitor mode",
             Action::StartScan => "scan for networks",
             Action::WaitScan => "waiting for the scan",
             Action::LockTarget => "lock the network he picked",
+            Action::RunPmkid => "try PMKID first (no client needed)",
             Action::StartCapture => "start the capture",
             Action::AskDeauth => "decide about deauth",
             Action::WaitCapture => "waiting for a handshake",
+            Action::RunWps => "try WPS (the access point says it is on)",
             Action::RunWordlist => "run the wordlist",
             Action::WriteReport => "write the report",
             Action::Restore => "hand the adapter back",
@@ -61,6 +70,16 @@ pub struct Auto {
     pub bssid: String,
     pub frames: u32,
     pub deauth_asked: bool,
+    /// Set by the app when the PMKID attempt has finished, and whether it found
+    /// anything.
+    pub pmkid_done: bool,
+    pub pmkid_found: bool,
+    /// The cascade's own record: what preparation did, and whether WPS ran.
+    pub prepared: bool,
+    pub wps_done: bool,
+    pub wps_found: bool,
+    /// Which path produced the result, for the report.
+    pub winner: Option<String>,
     pub deauth_ok: bool,
     pub steps: Vec<String>,
     pub stop: Option<String>,
@@ -84,6 +103,12 @@ impl Auto {
         self.ssid = ssid.to_string();
         self.bssid = bssid.to_string();
         self.deauth_asked = false;
+        self.pmkid_done = false;
+        self.pmkid_found = false;
+        self.prepared = false;
+        self.wps_done = false;
+        self.wps_found = false;
+        self.winner = None;
         self.deauth_ok = false;
         self.steps.clear();
         self.stop = None;
@@ -117,6 +142,9 @@ impl Auto {
             cracked: facts.cracked && !self.baseline.cracked,
             reported: facts.reported && !self.baseline.reported,
         };
+        if !self.prepared {
+            return Action::Prepare;
+        }
         if !facts.monitor_on {
             return Action::EnableMonitor;
         }
@@ -125,6 +153,18 @@ impl Auto {
         }
         if !facts.target_locked {
             return Action::LockTarget;
+        }
+        if !self.pmkid_done {
+            return Action::RunPmkid;
+        }
+        if self.pmkid_found {
+            return if !facts.cracked {
+                Action::RunWordlist
+            } else if !facts.reported {
+                Action::WriteReport
+            } else {
+                Action::Restore
+            };
         }
         if facts.handshakes == 0 {
             if !facts.capturing {
@@ -138,6 +178,11 @@ impl Auto {
                 return if facts.reported { Action::Restore } else { Action::WriteReport };
             }
             return Action::WaitCapture;
+        }
+        if !self.wps_done {
+            // WPS only when the access point says it is on; the app records
+            // "skipped" with the reason when it is not
+            return Action::RunWps;
         }
         if !facts.cracked {
             return Action::RunWordlist;
@@ -156,6 +201,11 @@ mod tests {
     fn picked() -> Auto {
         let mut auto = Auto::new();
         auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A", Facts::default());
+        // these tests are about the chain after the PMKID attempt; the PMKID,
+        // preparation and WPS stages have their own tests
+        auto.prepared = true;
+        auto.wps_done = true;
+        auto.pmkid_done = true;
         auto
     }
 
@@ -172,11 +222,12 @@ mod tests {
             ..Default::default()
         };
         auto.begin("Aryam 14", "70:1F:3C:3B:44:8F", stale);
+        auto.prepared = true;
         // before the baseline was subtracted this returned Restore, which is
         // how a run with no capture and no report announced "finished"
         assert_ne!(auto.next(&stale), Action::Restore);
-        // the capture is redone because this run has no handshake of its own
-        assert_eq!(auto.next(&stale), Action::StartCapture);
+        // PMKID comes first in a fresh run, whatever an earlier run left behind
+        assert_eq!(auto.next(&stale), Action::RunPmkid);
     }
 
     #[test]
@@ -220,6 +271,18 @@ mod tests {
 
         facts.reported = true;
         assert_eq!(auto.next(&facts), Action::Restore);
+    }
+
+    #[test]
+    fn pmkid_runs_before_any_capture() {
+        let mut auto = picked();
+        auto.pmkid_done = false;
+        let facts = Facts { monitor_on: true, aps: 4, target_locked: true, ..Default::default() };
+        assert_eq!(auto.next(&facts), Action::RunPmkid);
+        auto.pmkid_done = true;
+        assert_eq!(auto.next(&facts), Action::StartCapture, "nothing found, a client is there");
+        auto.pmkid_found = true;
+        assert_eq!(auto.next(&facts), Action::RunWordlist, "found, so the list is next");
     }
 
     #[test]

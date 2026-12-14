@@ -47,6 +47,10 @@ impl Default for Evidence {
 pub struct Plan {
     pub scan: Band,
     pub path: Path,
+    /// PMKID runs first on every WPA2 target, because it needs no client and
+    /// sends nothing. When it comes back empty and a client is visible, the
+    /// handshake follows and the summary says why.
+    pub fall_through_to_handshake: bool,
     /// Whether the run may ask about sending deauth frames at all.
     pub ask_deauth: bool,
     /// Why this path, in one sentence, for the run log.
@@ -79,9 +83,22 @@ pub fn plan(evidence: &Evidence) -> Plan {
     if evidence.card_24_only {
         reason.push_str("; the card is 2.4 GHz only, so the scan stays on 2.4 and will not list networks it cannot use");
     }
+    // PMKID is the default path: it needs no client and sends nothing at the
+    // network. The match above still says what the evidence looks like, and the
+    // fall-through below is only offered when a client is actually there.
+    let mut path = path;
+    let mut ask_deauth = ask_deauth;
+    if path == Path::DeauthThenCapture {
+        path = Path::PmkidFirst;
+        ask_deauth = false;
+        reason = format!(
+            "PMKID is the default path: it needs no client and sends nothing. {reason}; if the PMKID comes back empty the handshake follows, because a client is visible"
+        );
+    }
     Plan {
         scan: if evidence.card_24_only { Band::Only24 } else { Band::Both },
         path,
+        fall_through_to_handshake: evidence.clients > 0 && path != Path::PmkidNoClients,
         ask_deauth,
         reason,
     }
@@ -139,11 +156,12 @@ mod tests {
     }
 
     #[test]
-    fn a_client_with_pmf_off_deauths_then_captures() {
+    fn a_client_with_pmf_off_still_starts_with_pmkid_and_can_fall_through() {
         let plan = plan(&evidence(Pmf::Off, 2, false));
-        assert_eq!(plan.path, Path::DeauthThenCapture);
-        assert!(plan.ask_deauth);
-        assert!(plan.reason.contains("PMF is off"), "{}", plan.reason);
+        assert_eq!(plan.path, Path::PmkidFirst, "PMKID is the default now");
+        assert!(!plan.ask_deauth, "no frames before the PMKID attempt");
+        assert!(plan.fall_through_to_handshake, "a client is visible, so the handshake may follow");
+        assert!(plan.reason.contains("PMKID is the default"), "{}", plan.reason);
     }
 
     #[test]
@@ -152,7 +170,7 @@ mod tests {
         assert_eq!(plan.scan, Band::Only24);
         assert!(plan.reason.contains("2.4 GHz only"), "{}", plan.reason);
         // and the card limit does not change which capture path is chosen
-        assert_eq!(plan.path, Path::DeauthThenCapture);
+        assert_eq!(plan.path, Path::PmkidFirst);
     }
 
     #[test]
@@ -191,5 +209,26 @@ mod tests {
             let second = plan(&evidence(pmf, clients, only24));
             assert_eq!(first, second, "the decision is not stable for {pmf:?}/{clients}/{only24}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pmkid_default_tests {
+    use super::*;
+
+    #[test]
+    fn pmkid_is_the_default_even_with_a_client_and_pmf_off() {
+        let plan = plan(&Evidence { pmf: Pmf::Off, clients: 2, card_24_only: false });
+        assert_eq!(plan.path, Path::PmkidFirst);
+        assert!(!plan.ask_deauth, "no frames on the default path");
+        assert!(plan.fall_through_to_handshake);
+        assert!(plan.reason.contains("PMKID is the default"), "{}", plan.reason);
+    }
+
+    #[test]
+    fn with_no_client_there_is_nothing_to_fall_through_to() {
+        let plan = plan(&Evidence { pmf: Pmf::Off, clients: 0, card_24_only: false });
+        assert_eq!(plan.path, Path::PmkidNoClients);
+        assert!(!plan.fall_through_to_handshake);
     }
 }

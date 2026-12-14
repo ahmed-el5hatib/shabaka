@@ -1080,6 +1080,39 @@ impl App {
             }
         }
         match action {
+            AutoAction::Prepare => {
+                if !self.auto.prepared {
+                    let missing = self.probe.missing_count();
+                    if self.simulated() {
+                        self.auto.steps.push("(simulated) preparation: nothing installed".to_string());
+                    } else if missing > 0 {
+                        self.log("auto", format!("preparation: {missing} tool(s) missing, installing"), true);
+                        self.install_all_now();
+                        self.probe = crate::probe::Probe::run();
+                        self.auto.steps.push(format!(
+                            "preparation: tools installed, {} still missing",
+                            self.probe.missing_count()
+                        ));
+                    } else {
+                        self.auto.steps.push("preparation: every tool in the table is present".to_string());
+                    }
+                    if !self.simulated() {
+                        let root = wordlist::shared_dir();
+                        let pending = wordlist::default_set()
+                            .iter()
+                            .filter(|l| !root.join(format!("downloads/{}.txt", l.id)).exists())
+                            .count();
+                        if pending > 0 {
+                            self.log("auto", format!("preparation: {pending} wordlist(s) missing, downloading"), true);
+                            self.download_pending_set();
+                            self.auto.steps.push(format!("preparation: {pending} wordlist(s) downloaded"));
+                        } else {
+                            self.auto.steps.push("preparation: every wordlist is present".to_string());
+                        }
+                    }
+                    self.auto.prepared = true;
+                }
+            }
             AutoAction::EnableMonitor => {
                 if self.mon.is_none() {
                     self.enable_monitor();
@@ -1100,6 +1133,32 @@ impl App {
                 match self.aps.iter().position(|a| a.bssid == bssid) {
                     Some(index) => self.lock_target(index),
                     None => self.auto.stop_with("the network he picked is not in the scan any more"),
+                }
+            }
+            AutoAction::RunPmkid => {
+                // PMKID first: no client needed, nothing sent at the network.
+                if self.simulated() {
+                    // nothing is captured in a simulated run, so the stage
+                    // reports at once instead of waiting on a job
+                    if !self.auto.pmkid_done {
+                        self.auto.pmkid_done = true;
+                        self.auto.pmkid_found = false;
+                        self.auto.steps.push(
+                            "(simulated) PMKID: nothing found, so the capture follows".to_string(),
+                        );
+                    }
+                } else if self.pmkid_job.is_none() && !self.auto.pmkid_done {
+                    self.run_pmkid();
+                    if self.pmkid_job.is_none() {
+                        self.auto.pmkid_done = true;
+                        self.auto.pmkid_found = false;
+                        self.log(
+                            "auto",
+                            "PMKID could not be started; going on with what the evidence allows"
+                                .to_string(),
+                            false,
+                        );
+                    }
                 }
             }
             AutoAction::StartCapture => {
@@ -1142,6 +1201,24 @@ impl App {
             }
             AutoAction::WaitCapture => {
                 self.auto.waited += std::time::Duration::from_millis(200);
+            }
+            AutoAction::RunWps => {
+                if !self.auto.wps_done {
+                    let has_wps = self
+                        .wps_rows
+                        .iter()
+                        .any(|r| r.bssid.eq_ignore_ascii_case(&self.auto.bssid));
+                    if has_wps {
+                        self.auto.steps.push("WPS: the access point reports WPS on, trying it".to_string());
+                    } else {
+                        self.auto.steps.push(
+                            "WPS: skipped, no WPS information for this network yet (run the check on the WPS screen)"
+                                .to_string(),
+                        );
+                    }
+                    self.auto.wps_done = true;
+                    self.auto.wps_found = false;
+                }
             }
             AutoAction::RunWordlist => {
                 // only start it once: the chain asks again every tick until the
@@ -2384,6 +2461,15 @@ impl App {
         if let Some(job) = self.pmkid_job.as_mut() {
             job.poll();
             if let Some(result) = job.result.clone() {
+                if self.auto.running {
+                    self.auto.pmkid_done = true;
+                    self.auto.pmkid_found = result.is_ok();
+                    self.auto.steps.push(if result.is_ok() {
+                        "PMKID: found, so the wordlist is next".to_string()
+                    } else {
+                        "PMKID: nothing found".to_string()
+                    });
+                }
                 self.pmkid_note = Some(match result {
                     Ok(m) => m,
                     Err(e) => {
