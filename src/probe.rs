@@ -450,11 +450,37 @@ pub fn parse_iw_dev_all(text: &str) -> Vec<(String, InterfaceState)> {
 /// A monitor interface that already exists, so it can be used instead of
 /// creating another one. airmon-ng renames the adapter on rt2800usb, which is
 /// the normal state on Kali after it has run.
+#[allow(dead_code)]
 pub fn existing_monitor() -> Option<String> {
     interfaces()
         .into_iter()
         .find(|(_, state)| state.is_monitor())
         .map(|(name, _)| name)
+}
+
+/// The monitor interface that belongs to this adapter, and only that one.
+/// airmon-ng names it after the adapter it came from (`wlan1` -> `wlan1mon`),
+/// and taking the first monitor interface on the machine is how the tool could
+/// end up driving a different card's radio.
+pub fn monitor_of(adapter: &str) -> Option<String> {
+    let wanted = adapter.trim();
+    interfaces()
+        .into_iter()
+        .filter(|(_, state)| state.is_monitor())
+        .map(|(name, _)| name)
+        .find(|name| belongs_to(name, wanted))
+}
+
+/// `wlan1mon` belongs to `wlan1`; `wlan1` belongs to itself; `wlan10mon` does
+/// not belong to `wlan1`.
+fn belongs_to(monitor: &str, adapter: &str) -> bool {
+    if monitor == adapter {
+        return true;
+    }
+    match monitor.strip_prefix(adapter) {
+        Some(rest) => rest == "mon" || rest.starts_with("mon"),
+        None => false,
+    }
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
@@ -596,5 +622,15 @@ mod channel_tests {
     #[test]
     fn an_interface_that_is_not_there_has_no_channel() {
         assert_eq!(parse_channel(IW, "wlan9"), None);
+    }
+
+    #[test]
+    fn a_monitor_interface_belongs_only_to_the_adapter_it_came_from() {
+        assert!(belongs_to("wlan1mon", "wlan1"));
+        assert!(belongs_to("wlan1", "wlan1"));
+        assert!(belongs_to("wlan0mon", "wlan0"));
+        assert!(!belongs_to("wlan10mon", "wlan1"), "wlan10 is a different adapter");
+        assert!(!belongs_to("wlan0mon", "wlan1"), "another card's radio is not ours");
+        assert!(!belongs_to("wlan1mon", "wlan"));
     }
 }

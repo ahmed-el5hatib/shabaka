@@ -1,4 +1,4 @@
-shabaka 0.3.3 - install, in the order a person needs it
+shabaka 0.3.4 - install, in the order a person needs it
 Generated from the Install section of README.md; edit that, not this.
 
 

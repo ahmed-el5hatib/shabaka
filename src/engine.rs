@@ -1228,15 +1228,16 @@ impl Real {
         let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
         let handle2 = handle.try_clone().map_err(|e| e.to_string())?;
         let mut cmd = Command::new("airodump-ng");
-        cmd.arg("-i")
-            .arg(iface)
-            .arg("-w")
+        // airodump-ng takes the interface positionally; -i means something else
+        // there, so the WEP capture used to be pointed at nothing
+        cmd.arg("-w")
             .arg(&prefix)
             .args(["--output-format", "csv,pcap", "--write-interval", "1"])
             .arg("--bssid")
             .arg(bssid)
             .arg("-c")
             .arg(channel.to_string())
+            .arg(iface)
             .stdout(Stdio::from(handle))
             .stderr(Stdio::from(handle2))
             .stdin(Stdio::null());

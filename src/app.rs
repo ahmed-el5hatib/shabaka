@@ -259,6 +259,10 @@ impl EntState {
     }
 }
 
+/// The rows the builder screen has: the profile row, one per source, one per
+/// mutation. The cursor used to stop at row 3 of 9.
+pub const BUILDER_ROWS: usize = 1 + crate::wordlist::SOURCES.len() + crate::wordlist::MUTATIONS.len();
+
 pub struct App {
     pub probe: Probe,
     pub session: Session,
@@ -596,7 +600,7 @@ impl App {
             // on Kali is that a monitor interface already exists and the card
             // is no longer there under its old name. Use it rather than
             // trying to build a second one from a monitor interface.
-            if let Some(existing) = crate::probe::existing_monitor() {
+            if let Some(existing) = crate::probe::monitor_of(&iface) {
                 self.log(
                     "monitor",
                     format!("{iface} is already in monitor mode as {existing}, using it"),
@@ -1148,6 +1152,16 @@ impl App {
 
     /// One pick, then the chain runs itself. The target comes from the scanned
     /// list, the same way the deauth screen picks one.
+    /// A field is taking keys: `q` is a letter there, not a command.
+    fn typing(&self) -> bool {
+        self.pass_input.is_some()
+            || self.export_input.is_some()
+            || self.tools_pending.is_some()
+            || self.install_all_pending.is_some()
+            || self.builder.pending_set.is_some()
+            || self.clone_pending
+    }
+
     /// Everything a run owns, back to zero. A second run in one session used
     /// to inherit the first run's handshakes, report and PMKID verdict, which
     /// made it hang or report the previous network's result.
@@ -2228,7 +2242,11 @@ impl App {
         if self.builder.job.is_some() {
             return 0;
         }
-        let dir = wordlist::shared_dir();
+        // the builder reads dir/downloads/<id>.txt, so the download has to write
+        // there: it used to write beside the folder and the files were never
+        // found again
+        let dir = wordlist::shared_dir().join("downloads");
+        let _ = std::fs::create_dir_all(&dir);
         let sources: Vec<(&'static wordlist::Source, String)> = plan
             .sources
             .iter()
@@ -3318,7 +3336,7 @@ impl App {
             return;
         }
 
-        if code == KeyCode::Char('q') {
+        if code == KeyCode::Char('q') && !self.typing() {
             self.should_quit = true;
             return;
         }
@@ -3584,7 +3602,7 @@ impl App {
             },
             Screen::Builder => match code {
                 KeyCode::Up => self.builder.row = self.builder.row.saturating_sub(1),
-                KeyCode::Down => self.builder.row = (self.builder.row + 1).min(3),
+                KeyCode::Down => self.builder.row = (self.builder.row + 1).min(BUILDER_ROWS - 1),
                 KeyCode::Left => self.builder.profile = self.builder.profile.next(),
                 KeyCode::Right => self.builder.profile = self.builder.profile.next(),
                 KeyCode::Char('p') => self.build_plan(),

@@ -131,6 +131,44 @@ fn main() -> io::Result<()> {
             prompted
         );
         println!("selftest-auto steps: {:?}", app.auto.steps);
+
+        // A second run in the same session. It has to start from zero: the
+        // first run's handshakes, report, PMKID verdict and steps must not
+        // carry over, or the chain hangs or reports the previous network.
+        let before_handshakes = app.handshakes;
+        let before_steps = app.auto.steps.len();
+        app.mon = None;
+        app.start_scan();
+        for _ in 0..60 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if !app.aps.is_empty() {
+                break;
+            }
+        }
+        app.auto_sel = 0;
+        app.auto_start();
+        let started_clean = app.handshakes == 0
+            && app.report_text.is_empty()
+            && !app.pmkid_verified
+            && app.auto.steps.len() <= 2;
+        for _ in 0..600 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if !app.auto.running {
+                break;
+            }
+        }
+        println!(
+            "selftest-rerun started_clean={} running={} report={} monitor={} stop={} handshakes_before={} steps_before={}",
+            started_clean,
+            app.auto.running,
+            !app.report_text.is_empty(),
+            app.mon.is_some(),
+            app.auto.stop.clone().unwrap_or_else(|| "-".to_string()),
+            before_handshakes,
+            before_steps
+        );
         app.shutdown();
         return Ok(());
     }

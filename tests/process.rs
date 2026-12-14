@@ -133,5 +133,15 @@ fn the_auto_chain_runs_to_a_report_and_restores_the_adapter() {
         log.contains("finished: adapter restored"),
         "the chain did not record the restore: {log}"
     );
+
+    // a second run in the same session has to start from zero
+    assert!(
+        stdout.contains("selftest-rerun started_clean=true"),
+        "the second run inherited the first run's state: {stdout}"
+    );
+    assert!(
+        stdout.contains("selftest-rerun started_clean=true running=false report=true monitor=false"),
+        "the second run did not finish with a report and the adapter back: {stdout}"
+    );
     let _ = fs::remove_dir_all(&home);
 }

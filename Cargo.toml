@@ -1,6 +1,6 @@
 [package]
 name = "shabaka"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "shabaka - a guided TUI over the aircrack-ng toolchain"
 license = "MIT"
