@@ -165,4 +165,10 @@ distribution will not start on an older one. The release binary is built for
 
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
+sudo ./target/x86_64-unknown-linux-musl/release/shabaka
+
+That `rustup` line is the one thing the source path needs that the binary path does not: the
+distribution's `cargo` package does not carry `rustup`, so if `rustup: command not found` comes
+back, install Rust from rustup.rs first. This is the same step that failed on the first machine
+this was tried on, and it is why the prebuilt binary is the recommended install.
 
