@@ -78,7 +78,12 @@ pub fn parse_handshakes(text: &str) -> u32 {
             }
             let digits: String = digits.chars().rev().collect();
             if let Ok(n) = digits.parse::<u32>() {
-                total += n;
+                // One capture cannot hold thousands of handshakes. His screen
+                // showed "0 packets, 270616 handshake(s)", which is a number
+                // pulled out of a line that was not a count at all.
+                if n <= 1_000 {
+                    total += n;
+                }
             }
         }
     }
@@ -405,5 +410,26 @@ Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ES
 F0:18:98:11:22:33, 2026-12-14 02:01:00, 2026-12-14 02:05:00, -50,       42, 00:1D:AA:2F:8A:11, \n";
         assert_eq!(parse_ivs(csv), 20480);
         assert_eq!(parse_ivs("nothing"), 0);
+    }
+}
+
+#[cfg(test)]
+mod handshake_count_tests {
+    use super::*;
+
+    #[test]
+    fn a_real_count_is_read() {
+        assert_eq!(parse_handshakes("    1 handshake found"), 1);
+        assert_eq!(parse_handshakes("Found 2 handshakes"), 2);
+    }
+
+    #[test]
+    fn a_number_out_of_a_progress_line_is_not_a_count() {
+        assert_eq!(parse_handshakes("270616 handshake(s)"), 0);
+    }
+
+    #[test]
+    fn an_empty_capture_counts_zero() {
+        assert_eq!(parse_handshakes("Read 0 packets.\nNo networks found, exiting.\n"), 0);
     }
 }

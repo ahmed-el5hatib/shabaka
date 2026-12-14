@@ -49,7 +49,14 @@ impl Ap {
     /// "WPA2-PSK/CCMP", "OPN", "WEP", ...
     pub fn encryption(&self) -> String {
         let privacy = self.privacy.trim();
-        if privacy.is_empty() || privacy.eq_ignore_ascii_case("OPN") {
+        // An empty privacy column means the scan never showed us a beacon for
+        // this access point. That is not "open": one says there is no key, the
+        // other says we have not looked. Printing "open" here sent him chasing
+        // an open network that had a password.
+        if privacy.is_empty() {
+            return "unknown (no beacon seen)".to_string();
+        }
+        if privacy.eq_ignore_ascii_case("OPN") {
             return "open".to_string();
         }
         if privacy.eq_ignore_ascii_case("WEP") {
@@ -65,6 +72,23 @@ impl Ap {
             out.push_str(self.cipher.trim());
         }
         out
+    }
+}
+
+impl Ap {
+    /// True only when the scan actually reported an open network. Unknown is
+    /// not open, so nothing downstream may treat it as one.
+    pub fn known_open(&self) -> bool {
+        self.privacy.trim().eq_ignore_ascii_case("OPN")
+    }
+
+    /// True only when the scan actually reported a cipher we can attack with a
+    /// passphrase capture.
+    pub fn known_wpa(&self) -> bool {
+        let privacy = self.privacy.trim();
+        !privacy.is_empty()
+            && !privacy.eq_ignore_ascii_case("OPN")
+            && !privacy.eq_ignore_ascii_case("WEP")
     }
 }
 

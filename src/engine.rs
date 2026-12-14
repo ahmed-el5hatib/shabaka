@@ -391,14 +391,21 @@ impl Real {
             .arg(bssid)
             .arg("-e")
             .arg(ssid);
-        if let Some(c) = client {
+        if let Some(c) = client.clone() {
             cmd.arg("-c").arg(c);
         }
-        cmd.arg(iface);
+        // a card that is not on the target channel exits 1 without sending,
+        // and --ignore-negative-one keeps the "negative one" channel noise out
+        // of the way while the card settles
+        cmd.arg("--ignore-negative-one").arg(iface);
+        let ran = format!(
+            "aireplay-ng --deauth {frames} -a {bssid} -e {ssid}{} --ignore-negative-one {iface}",
+            client.map(|c| format!(" -c {c}")).unwrap_or_default()
+        );
         Job::spawn(move |tx| {
             let mut child = stream(&mut cmd, &tx)?;
             let status = child.wait().map_err(|e| e.to_string())?;
-            Ok(format!("aireplay-ng finished ({status})"))
+            Ok(format!("aireplay-ng finished ({status}) [ran: {ran}]"))
         })
     }
 
@@ -553,7 +560,7 @@ impl Sim {
     pub fn start_scan(&mut self, _iface: &str, _channel: Option<u16>, _dir: &Path) -> Result<(), String> {
         for (i, ap) in self.aps.iter_mut().enumerate() {
             ap.pmf = if i == 2 { Pmf::On } else { Pmf::Off };
-            let plain = ap.privacy.is_empty() || ap.privacy.eq_ignore_ascii_case("OPN") || ap.privacy.eq_ignore_ascii_case("WEP");
+            let plain = ap.privacy.eq_ignore_ascii_case("OPN") || ap.privacy.eq_ignore_ascii_case("WEP");
             ap.rsn = if plain {
                 crate::capture::Rsn::default()
             } else if i == 2 {

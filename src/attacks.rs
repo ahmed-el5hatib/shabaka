@@ -48,7 +48,12 @@ impl Wpa3Mode {
         if privacy.contains("WEP") {
             return Wpa3Mode::Wep;
         }
-        if privacy.is_empty() || privacy.contains("OPN") || privacy == "OPEN" {
+        // an empty privacy column means no beacon was seen, not that the
+        // network has no key
+        if privacy.is_empty() {
+            return Wpa3Mode::Unknown;
+        }
+        if privacy.contains("OPN") || privacy == "OPEN" {
             return Wpa3Mode::Open;
         }
         let sae = auth.contains("SAE") || privacy.contains("WPA3");
@@ -294,7 +299,8 @@ pub fn rogues(aps: &[Ap], known: &[String]) -> Vec<Rogue> {
         if ssid.is_empty() {
             continue;
         }
-        let open = ap.privacy.is_empty() || ap.privacy.eq_ignore_ascii_case("OPN");
+        // only a beacon that says OPN is open; an unseen beacon is unknown
+        let open = ap.privacy.eq_ignore_ascii_case("OPN");
 
         if open {
             if let Some(secure) = secured

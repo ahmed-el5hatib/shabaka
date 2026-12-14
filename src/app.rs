@@ -802,7 +802,36 @@ impl App {
             let scan_cap = self.session.path("scan/scan-01.cap");
             crate::capture::pmf(&scan_cap, &target.bssid).unwrap_or(Pmf::Unknown)
         };
+        if !self.simulated() {
+            // say it before spending three rounds, not after
+            if !target.known_wpa() {
+                let why = if target.known_open() {
+                    format!(
+                        "{} is open, so there is no handshake to capture: pick a WPA or WPA2 network",
+                        target.ssid
+                    )
+                } else {
+                    format!(
+                        "no beacon was seen for {}, so its encryption is unknown: rescan and pick it again before capturing",
+                        target.bssid
+                    )
+                };
+                self.log("capture", why.clone(), false);
+                self.message = Some(why);
+                return;
+            }
+        }
         let client = self.best_client(&target.bssid);
+        if client.is_none() && !self.simulated() {
+            self.log(
+                "capture",
+                format!(
+                    "no client is visible for {}, so a deauth has no target: waiting for a client to associate",
+                    target.ssid
+                ),
+                false,
+            );
+        }
         self.log(
             "capture",
             format!("{}; client {}", pmf.label(), client.clone().unwrap_or_else(|| "none visible".into())),
@@ -854,6 +883,31 @@ impl App {
                 return;
             }
         };
+        // aireplay-ng exits 1 without sending when the card is not on the
+        // target channel, so set it first and say whether that worked.
+        if !self.simulated() {
+            match std::process::Command::new("iw")
+                .args(["dev", &iface, "set", "channel", &target.channel.to_string()])
+                .output()
+            {
+                Ok(o) if o.status.success() => {
+                    self.log("deauth", format!("{iface} set to channel {}", target.channel), true)
+                }
+                Ok(o) => {
+                    let why = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    self.log(
+                        "deauth",
+                        format!(
+                            "could not set {iface} to channel {}: {}",
+                            target.channel,
+                            if why.is_empty() { "iw said nothing".to_string() } else { why }
+                        ),
+                        false,
+                    );
+                }
+                Err(e) => self.explain_failure("deauth", &e.to_string()),
+            }
+        }
         self.log(
             "deauth",
             format!("{} frames at {} ({})", self.deauth_frames, target.bssid, target.ssid),
