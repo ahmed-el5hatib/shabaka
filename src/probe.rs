@@ -343,6 +343,16 @@ impl InterfaceState {
     }
 }
 
+/// What `iw dev` told us, with the exit status taken into account: a call that
+/// failed said nothing about the interface, which is not the same as the
+/// interface being gone.
+fn state_from_iw(success: bool, code: Option<i32>, text: &str, name: &str) -> InterfaceState {
+    if !success {
+        return InterfaceState::Unknown(format!("iw dev exited {}", code.unwrap_or(-1)));
+    }
+    parse_iw_dev(text, name)
+}
+
 /// Ask `iw dev` what this interface is. No `iw`, no answer: say so rather than
 /// guess.
 pub fn interface_state(name: &str) -> InterfaceState {
@@ -350,11 +360,13 @@ pub fn interface_state(name: &str) -> InterfaceState {
         Some(p) => p,
         None => return InterfaceState::Unknown("iw is not installed".to_string()),
     };
-    let output = match Command::new(iw).arg("dev").output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        Err(e) => return InterfaceState::Unknown(format!("iw failed: {e}")),
-    };
-    parse_iw_dev(&output, name)
+    match Command::new(iw).arg("dev").output() {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout).to_string();
+            state_from_iw(o.status.success(), o.status.code(), &text, name)
+        }
+        Err(e) => InterfaceState::Unknown(format!("iw failed: {e}")),
+    }
 }
 
 /// Read `iw dev` output: an `Interface <name>` block, then its `type <t>`.
@@ -632,5 +644,28 @@ mod channel_tests {
         assert!(!belongs_to("wlan10mon", "wlan1"), "wlan10 is a different adapter");
         assert!(!belongs_to("wlan0mon", "wlan1"), "another card's radio is not ours");
         assert!(!belongs_to("wlan1mon", "wlan"));
+    }
+}
+
+#[cfg(test)]
+mod iw_status_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_iw_dev_is_not_an_answer_about_the_interface() {
+        let state = state_from_iw(false, Some(1), "", "wlan0mon");
+        match state {
+            InterfaceState::Unknown(why) => assert!(
+                why.contains('1'),
+                "the failure did not carry the exit status: {why:?}"
+            ),
+            other => panic!("a failed iw dev was read as a fact about the interface: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_good_iw_dev_still_answers() {
+        let text = "phy#0\n\tInterface wlan0mon\n\t\ttype monitor\n";
+        assert_eq!(state_from_iw(true, Some(0), text, "wlan0mon"), InterfaceState::Monitor);
     }
 }
