@@ -164,6 +164,13 @@ fn draw_subtitle(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled("el5hatib", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled("   ·   ", Style::new().fg(ACCENT_DIM)),
         Span::styled("github.com/ahmed-el5hatib", Style::new().fg(DIM)),
+        // the build he is running, on every screen: the first thing anyone
+        // asks when a run misbehaves
+        Span::styled("   ·   ", Style::new().fg(ACCENT_DIM)),
+        Span::styled(
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            Style::new().fg(INK).add_modifier(Modifier::BOLD),
+        ),
     ]);
     frame.render_widget(
         Paragraph::new(vec![line, credit, Line::from("")]).alignment(Alignment::Center),
@@ -1182,6 +1189,16 @@ fn draw_tools(frame: &mut Frame, area: Rect, app: &App) {
         )),
     }
     if let Some(note) = &app.tools_note {
+        lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
+    }
+    lines.push(Line::from(vec![
+        Span::styled("update ", Style::new().fg(ACCENT)),
+        Span::styled(
+            format!("press u to check for a newer release than v{}", env!("CARGO_PKG_VERSION")),
+            Style::new().fg(DIM),
+        ),
+    ]));
+    if let Some(note) = &app.update_note {
         lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
     }
     frame.render_widget(

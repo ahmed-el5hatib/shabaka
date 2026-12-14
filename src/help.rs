@@ -88,6 +88,7 @@ pub fn keys(screen: Screen) -> &'static [(&'static str, &'static str)] {
         Screen::Tools => &[
             ("↑ ↓", "move"),
             ("enter", "show the apt line, then type yes and enter to install"),
+            ("u", "check for a newer release and update this binary"),
         ],
         Screen::Devices => &[
             ("↑ ↓", "move"),

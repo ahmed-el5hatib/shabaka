@@ -26,6 +26,7 @@ mod safety;
 mod session;
 mod strategy;
 mod tools;
+mod update;
 mod trouble;
 mod wordlist;
 mod probe;
@@ -57,6 +58,20 @@ fn main() -> io::Result<()> {
         println!("github.com/ahmed-el5hatib");
         return Ok(());
     }
+    if args.iter().any(|a| a == "--update") {
+        // Nothing is replaced until the checksum matches the published one.
+        let mut said = |line: &str| println!("{line}");
+        match update::run(&mut said) {
+            Ok(note) => {
+                println!("{note}");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("shabaka {}", env!("CARGO_PKG_VERSION"));
         println!("el5hatib");
@@ -70,6 +85,7 @@ fn main() -> io::Result<()> {
         println!("  --selftest-signal   internal: monitor mode on, then wait for SIGTERM");
         println!("  --selftest-auto     internal: run the whole auto chain headless, then exit");
         println!("  --version print the version and exit");
+        println!("  --update  check the latest release, verify its checksum, replace this binary");
         return Ok(());
     }
 

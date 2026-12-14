@@ -290,6 +290,10 @@ pub struct App {
     pub deauth_job: Option<Job>,
     pub deauth_note: Option<String>,
     pub pmkid_job: Option<Job>,
+    /// The self-update job, and what it said. The binary is replaced on disk;
+    /// the running build keeps running until the next start.
+    pub update_job: Option<Job>,
+    pub update_note: Option<String>,
     pub pmkid_note: Option<String>,
     pub pmkid_verified: bool,
     pub wps_job: Option<Job>,
@@ -430,6 +434,8 @@ impl App {
             deauth_job: None,
             deauth_note: None,
             pmkid_job: None,
+            update_job: None,
+            update_note: None,
             pmkid_note: None,
             pmkid_verified: false,
             wps_job: None,
@@ -549,6 +555,30 @@ impl App {
     }
 
     // ---- actions -------------------------------------------------------
+
+    /// Check the latest release and, when it is newer, replace this binary.
+    /// It runs as a job so the screen keeps drawing while curl works.
+    pub fn check_for_update(&mut self) {
+        if self.update_job.is_some() {
+            return;
+        }
+        if self.simulated() {
+            self.update_note = Some("(simulated) the update check needs the network".to_string());
+            return;
+        }
+        self.log(
+            "update",
+            format!("checking for a newer release than {}", env!("CARGO_PKG_VERSION")),
+            true,
+        );
+        self.update_note = Some("checking the latest release".to_string());
+        self.update_job = Some(Job::spawn(|tx| {
+            let mut said = |line: &str| {
+                let _ = tx.send(crate::engine::JobEvent::Line(line.to_string()));
+            };
+            crate::update::run(&mut said)
+        }));
+    }
 
     pub fn enable_monitor(&mut self) {
         let iface = match self.iface.clone() {
@@ -2810,6 +2840,19 @@ impl App {
                 }
             }
         }
+        if let Some(job) = self.update_job.as_mut() {
+            job.poll();
+            if let Some(result) = job.result.clone() {
+                let ok = result.is_ok();
+                let note = match result {
+                    Ok(m) => m,
+                    Err(e) => e,
+                };
+                self.log("update", note.clone(), ok);
+                self.update_note = Some(note);
+                self.update_job = None;
+            }
+        }
         if let Some(job) = self.pmkid_job.as_mut() {
             job.poll();
             if let Some(result) = job.result.clone() {
@@ -3503,6 +3546,11 @@ impl App {
                     }
                 }
                 KeyCode::Backspace => self.tools_input.backspace(),
+                KeyCode::Char('u')
+                    if self.tools_pending.is_none() && self.install_all_pending.is_none() =>
+                {
+                    self.check_for_update()
+                }
                 KeyCode::Char(c) => self.tools_input.push(c),
                 _ => {}
             },

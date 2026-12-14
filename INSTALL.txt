@@ -32,6 +32,20 @@ again, and do not run the binary.
 That folder now holds `shabaka`, this README, and `INSTALL.txt` (these same steps as plain text).
 The binary is not on `PATH`; run it by path from inside that folder.
 
+Updating
+
+./shabaka --update
+
+or `u` on the tools screen. It asks GitHub for the latest release, and when that release is newer
+it downloads the tarball, checks it against the published `.sha256`, and only then replaces the
+binary: the new one is written beside the old one and renamed into place, so a failed download, a
+wrong checksum or a full disk leaves the build you were running untouched. When the checksums
+differ it refuses and prints both. It needs no `sudo` when the binary sits in a folder you own, and
+it says so plainly, with the command to run, when it does. It prints the version it moved from and
+to. The running copy keeps running the old build; the next start is the new one.
+
+The version is in the header of every screen, so which build is running is never a question.
+
 What it still needs at runtime:
 
 - Root, for monitor mode and for anything that sends frames.
