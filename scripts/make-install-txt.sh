@@ -5,8 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# the version comes from Cargo.toml, so this file cannot go stale with it
+VERSION="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+
 {
-  echo "shabaka 0.2.0 - install, in the order a person needs it"
+  echo "shabaka ${VERSION} - install, in the order a person needs it"
   echo "Generated from the Install section of README.md; edit that, not this."
   echo
   awk '/^## Install$/{f=1;next} /^## Flags$/{f=0} f' README.md \

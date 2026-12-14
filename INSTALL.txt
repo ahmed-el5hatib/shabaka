@@ -1,4 +1,4 @@
-shabaka 0.2.0 - install, in the order a person needs it
+shabaka 0.3.0 - install, in the order a person needs it
 Generated from the Install section of README.md; edit that, not this.
 
 
@@ -9,22 +9,22 @@ command below is meant to be copied in the order it appears, into one terminal, 
 
 The binary is on the release page for this version:
 
-    https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.2.0
+    https://github.com/ahmed-el5hatib/shabaka/releases/tag/v0.3.0
 
-It is built from this repository at the `v0.2.0` tag with the `x86_64-unknown-linux-musl` target,
+It is built from this repository at the `v0.3.0` tag with the `x86_64-unknown-linux-musl` target,
 so it is statically linked and has no glibc floor: it starts on any x86_64 Linux with a 3.2 or newer
 kernel. The release carries two files, the tarball and its `.sha256`.
 
 mkdir -p ~/shabaka && cd ~/shabaka
-curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz
-curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.2.0/shabaka-0.2.0-x86_64-linux.tar.gz.sha256
-sha256sum -c shabaka-0.2.0-x86_64-linux.tar.gz.sha256
-tar xzf shabaka-0.2.0-x86_64-linux.tar.gz
-cd shabaka-0.2.0
+curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz
+curl -LO https://github.com/ahmed-el5hatib/shabaka/releases/download/v0.3.0/shabaka-0.3.0-x86_64-linux.tar.gz.sha256
+sha256sum -c shabaka-0.3.0-x86_64-linux.tar.gz.sha256
+tar xzf shabaka-0.3.0-x86_64-linux.tar.gz
+cd shabaka-0.3.0
 
 `sha256sum -c` must print:
 
-shabaka-0.2.0-x86_64-linux.tar.gz: OK
+shabaka-0.3.0-x86_64-linux.tar.gz: OK
 
 If it prints `FAILED`, the download is truncated or was replaced. Delete both files, download them
 again, and do not run the binary.
@@ -66,7 +66,7 @@ sudo ./shabaka --probe
 `--probe` prints the environment report and exits. This is the real output from a machine with no
 wireless card and none of the tools installed, captured without `sudo`:
 
-shabaka 0.2.0 preflight
+shabaka 0.3.0 preflight
 kernel: 7.3.4
 
 adapters
@@ -137,7 +137,7 @@ sudo apt install -y aircrack-ng
   line you can comment out.
 
 `shabaka: command not found` after extracting. The binary is inside the extracted folder, not on
-`PATH`. Run it by path: `sudo ./shabaka` from inside `~/shabaka/shabaka-0.2.0/`.
+`PATH`. Run it by path: `sudo ./shabaka` from inside `~/shabaka/shabaka-0.3.0/`.
 
 "not root" in the status bar. Monitor mode and anything that sends frames need root:
 `sudo ./shabaka`.
