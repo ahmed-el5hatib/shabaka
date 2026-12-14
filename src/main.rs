@@ -25,6 +25,7 @@ mod safety;
 mod session;
 mod strategy;
 mod tools;
+mod trouble;
 mod wordlist;
 mod probe;
 mod ui;

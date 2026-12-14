@@ -358,7 +358,7 @@ impl App {
         let mut lists: Vec<ListEntry> = wordlist::installed(&shared)
             .into_iter()
             .map(|list| ListEntry {
-                label: format!("{} ({} lines)", list.name, list.lines),
+                label: format!("{} ({} lines, {})", list.name, list.lines, crate::wordlist::human_size(list.bytes)),
                 path: list.path,
                 entries: list.lines as usize,
                 origin: if list.name == "starter.txt" {
@@ -539,7 +539,7 @@ impl App {
                         format!("could not release {iface}: {}", String::from_utf8_lossy(&o.stderr).trim()),
                         false,
                     ),
-                    Err(e) => self.log("network-manager", format!("nmcli failed: {e}"), false),
+                    Err(e) => self.explain_failure("network-manager", &e.to_string()),
                 }
             }
             match std::process::Command::new("airmon-ng").args(["start", &iface]).output() {
@@ -555,14 +555,10 @@ impl App {
                         self.mon = Some(parsed);
                     } else {
                         let tail: String = text.lines().rev().take(2).collect::<Vec<_>>().join(" | ");
-                        self.log("monitor", format!("airmon-ng failed: {tail}"), false);
-                        self.message = Some(format!("airmon-ng could not enable monitor mode: {tail}"));
+                        self.explain_failure("monitor", &tail);
                     }
                 }
-                Err(e) => {
-                    self.log("monitor", format!("airmon-ng failed: {e}"), false);
-                    self.message = Some(format!("airmon-ng failed: {e}"));
-                }
+                Err(e) => self.explain_failure("monitor", &e.to_string()),
             }
         } else {
             self.mon = Some(mon.clone());
@@ -1347,6 +1343,22 @@ impl App {
     /// What 'y' puts on the clipboard for the screen he is on: the recovered
     /// passphrase, the hashcat line, the BSSID of the network he picked, or the
     /// report itself. None means this screen has no result yet.
+    /// A failure, said in plain words with the next step attached. Used at
+    /// every place a command's error would otherwise go straight to the screen.
+    fn explain_failure(&mut self, step: &str, detail: &str) {
+        match crate::trouble::explain(step, detail) {
+            Some(trouble) => {
+                let line = trouble.line();
+                self.log(step, line.clone(), false);
+                self.message = Some(line);
+            }
+            None => {
+                self.log(step, format!("failed: {detail}"), false);
+                self.message = Some(format!("{step} failed: {detail}"));
+            }
+        }
+    }
+
     /// True when passive mode stopped this action; the message is already set.
     fn passive_stop(&mut self, action: crate::passive::Action) -> bool {
         match crate::passive::refusal(self.passive, action) {
@@ -1808,6 +1820,24 @@ impl App {
                 }
                 Action::Verify => {
                     let verify = self.verify_capture();
+                    if verify.eapol == 0 {
+                        let path = self.session.path("captures/handshake-01.cap");
+                        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let trouble = if size == 0 {
+                            crate::trouble::Trouble::CaptureEmpty {
+                                step: "capture".to_string(),
+                                path: path.display().to_string(),
+                            }
+                        } else {
+                            crate::trouble::Trouble::CaptureNoEapol {
+                                step: "capture".to_string(),
+                                path: path.display().to_string(),
+                            }
+                        };
+                        let line = trouble.line();
+                        self.log("capture", line.clone(), false);
+                        self.message = Some(line);
+                    }
                     self.log("capture", format!("verified: {}", verify.summary()), verify.complete());
                     let mut missing = Vec::new();
                     if verify.m1 == 0 {
@@ -1838,7 +1868,10 @@ impl App {
                 self.log("deauth", format!("{sent} frames sent: {:?}", result), result.is_ok());
                 self.deauth_note = Some(match result {
                     Ok(m) => format!("{sent} frames sent ({m})"),
-                    Err(e) => format!("failed: {e}"),
+                    Err(e) => {
+                        self.explain_failure("deauth", &e);
+                        format!("failed: {e}")
+                    }
                 });
                 self.deauth_job = None;
                 if self.capturing {
@@ -1851,7 +1884,10 @@ impl App {
             if let Some(result) = job.result.clone() {
                 self.pmkid_note = Some(match result {
                     Ok(m) => m,
-                    Err(e) => format!("no PMKID: {e}"),
+                    Err(e) => {
+                        self.explain_failure("pmkid", &e);
+                        format!("no PMKID: {e}")
+                    }
                 });
                 let note = self.pmkid_note.clone().unwrap_or_default();
                 self.pmkid_verified = note.contains("verified");
