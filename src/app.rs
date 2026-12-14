@@ -539,6 +539,36 @@ impl App {
         self.engine.simulated()
     }
 
+    /// The interface a real tool may be given: one that is in monitor mode
+    /// right now. None when there is not one, with the reason on the message
+    /// line, so a tool is never handed the managed interface and left to fail
+    /// with an ioctl error that reads like a tool problem.
+    fn monitor_for(&mut self, step: &str, action: &str) -> Option<String> {
+        if self.simulated() {
+            return self.mon.clone().or_else(|| self.iface.clone());
+        }
+        let mon = match self.mon.clone() {
+            Some(m) => m,
+            None => {
+                self.message = Some(format!(
+                    "{action} needs a monitor interface: turn monitor mode on first (m)"
+                ));
+                return None;
+            }
+        };
+        let state = crate::probe::interface_state(&mon);
+        if state.is_monitor() {
+            return Some(mon);
+        }
+        let why = format!(
+            "{mon} {}: {action} needs a monitor interface, so nothing was started",
+            state.label()
+        );
+        self.log(step, why.clone(), false);
+        self.message = Some(why);
+        None
+    }
+
     fn move_in(&self, len: usize, current: usize, delta: isize) -> usize {
         if len == 0 {
             return 0;
@@ -1078,12 +1108,8 @@ impl App {
         if !self.auto.running {
             self.target = Some(target.clone());
         }
-        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
-            Some(i) => i,
-            None => {
-                self.message = Some("turn monitor mode on first".to_string());
-                return;
-            }
+        let Some(iface) = self.monitor_for("deauth", "sending deauth frames") else {
+            return;
         };
         // aireplay-ng exits 1 without sending when the card is not on the
         // target channel, so set it first and say whether that worked.
@@ -1123,12 +1149,8 @@ impl App {
         if self.passive_stop(crate::passive::Action::Pmkid) {
             return;
         }
-        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
-            Some(i) => i,
-            None => {
-                self.message = Some("turn monitor mode on first".to_string());
-                return;
-            }
+        let Some(iface) = self.monitor_for("pmkid", "the PMKID capture") else {
+            return;
         };
         let dir = self.session.dir.clone();
         self.log("pmkid", format!("hcxdumptool on {iface}"), true);
@@ -1138,12 +1160,8 @@ impl App {
     }
 
     pub fn run_wps(&mut self) {
-        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
-            Some(i) => i,
-            None => {
-                self.message = Some("turn monitor mode on first".to_string());
-                return;
-            }
+        let Some(iface) = self.monitor_for("wps", "the WPS check") else {
+            return;
         };
         self.log("wps", format!("wash on {iface}"), true);
         self.wps_job = Some(self.engine.wps(&iface));
@@ -1700,12 +1718,8 @@ impl App {
                 return;
             }
         };
-        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
-            Some(i) => i,
-            None => {
-                self.message = Some("turn monitor mode on first".to_string());
-                return;
-            }
+        let Some(iface) = self.monitor_for("wps", "the WPS attack") else {
+            return;
         };
         let channel = self
             .aps
@@ -4094,5 +4108,48 @@ mod prepare_steps_tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("every tool in the table is present"));
         assert!(lines[1].contains("no wordlist download was started"));
+    }
+}
+
+#[cfg(test)]
+mod monitor_guard_tests {
+    //! A real tool needs a monitor interface. Handing it the managed one is the
+    //! fault that made every path fail the same way on every network.
+
+    use super::*;
+    use crate::engine::Engine;
+
+    fn app_with_a_real_engine() -> App {
+        let probe = crate::probe::Probe::run();
+        let session = crate::session::Session::new("test").unwrap();
+        App::new(probe, session, Engine::new(false))
+    }
+
+    fn says_monitor(app: &App) -> bool {
+        let said = app.message.clone().unwrap_or_default().to_lowercase();
+        said.contains("monitor")
+    }
+
+    #[test]
+    fn the_pmkid_leg_refuses_an_interface_that_is_not_in_monitor_mode() {
+        let mut app = app_with_a_real_engine();
+        app.mon = Some("no-such-radio0".to_string());
+        app.iface = Some("no-such-radio0".to_string());
+        app.run_pmkid();
+        assert!(
+            app.pmkid_job.is_none(),
+            "hcxdumptool was started on an interface that is not in monitor mode"
+        );
+        assert!(says_monitor(&app), "the reason did not name monitor mode: {:?}", app.message);
+    }
+
+    #[test]
+    fn the_wash_leg_refuses_an_interface_that_is_not_in_monitor_mode() {
+        let mut app = app_with_a_real_engine();
+        app.mon = Some("no-such-radio0".to_string());
+        app.iface = Some("no-such-radio0".to_string());
+        app.run_wps();
+        assert!(app.wps_job.is_none(), "wash was started on a managed interface");
+        assert!(says_monitor(&app), "the reason did not name monitor mode: {:?}", app.message);
     }
 }
