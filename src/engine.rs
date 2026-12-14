@@ -1172,6 +1172,24 @@ impl WepRun {
 /// client to replay, is a refusal aireplay-ng prints and then exits, and with
 /// that thrown away the run sat at "collecting IVs" and ended at 0 IVs with no
 /// reason at all.
+/// What the WEP key search says. A aircrack-ng that exited badly did not finish
+/// the search, which is not the same as a search that found nothing.
+fn wep_crack_note(succeeded: bool, key: Option<String>, text: &str, inject_err: &[PathBuf]) -> String {
+    if key.is_some() {
+        return "key recovered".to_string();
+    }
+    if !succeeded {
+        let said = text
+            .lines()
+            .rev()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or("it said nothing");
+        return format!("aircrack-ng exited badly, so the key search did not finish: {said}");
+    }
+    wep_note(&key, true, inject_err)
+}
+
 fn wep_note(key: &Option<String>, cap_written: bool, inject_err: &[PathBuf]) -> String {
     if key.is_some() {
         return "key recovered".to_string();
@@ -1426,7 +1444,7 @@ impl Real {
                                 String::from_utf8_lossy(&out.stderr)
                             );
                             run.key = parse::parse_aircrack_found(&text);
-                            run.note = wep_note(&run.key, true, &run.inject_err);
+                            run.note = wep_crack_note(out.status.success(), run.key.clone(), &text, &run.inject_err);
                         }
                         Err(e) => run.note = format!("aircrack-ng failed: {e}"),
                     }
@@ -2439,5 +2457,25 @@ mod export_result_tests {
         let said = export_result(true, true, out).unwrap();
         assert!(said.contains("shabaka-handshake.22000"), "{said:?}");
         assert!(export_result(true, false, out).is_err());
+    }
+}
+
+#[cfg(test)]
+mod wep_crack_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_aircrack_ng_that_exited_badly_is_not_a_search_that_found_nothing() {
+        let note = wep_crack_note(false, None, "Segmentation fault", &[]);
+        assert!(
+            note.contains("aircrack-ng"),
+            "the key search did not finish, and the note reads as an answer: {note:?}"
+        );
+    }
+
+    #[test]
+    fn a_finished_search_that_found_nothing_says_so() {
+        let note = wep_crack_note(true, None, "Failed to recover the key", &[]);
+        assert!(note.contains("no key came out of the capture"), "{note:?}");
     }
 }
