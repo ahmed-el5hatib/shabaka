@@ -303,11 +303,32 @@ export line. A passphrase found and "not in dictionary" are both real results.
 
 ![The wordlist screen after a run that found the passphrase: KEY FOUND! [ Ahmed2024 ]](docs/screenshots/wordlist.png)
 
+### Installing everything at once
+
+On a fresh machine the Tools screen has one key for the whole set: `i` prints the complete
+`sudo apt install -y ...` line it is about to run, one apt call with each package named once, and
+asks once. Enter runs it; afterwards detection runs again and any tool that is still missing is named
+with its own install line, so a package the repositories do not carry does not stop the rest.
+Preflight says the same thing in one line when tools are absent, so a first run does not have to
+find the Tools screen on its own.
+
+![The Tools screen with the whole batch command printed before it runs](docs/screenshots/tools-batch.png)
+
 ### Builder
 
 Lists live in one folder shared by every session, `~/.local/share/shabaka/wordlists` (0700), so a
 list is downloaded once and used by every run after it, and anything he drops in there by hand shows
 up on the screen with its size. The path is printed on the Builder screen.
+
+`d` downloads the default set and `D` adds the optional sources. Either way the real total size and
+the destination are printed first and one Enter starts it. A download goes to a temporary name and is
+moved into place only when it is complete, so a failed or partial one leaves nothing behind, and a
+file already there at the right size is skipped so a re-run resumes. Each list gets a `.sha256` file
+written next to it recording what actually arrived: where a source publishes no checksum of its own,
+the screen says exactly that rather than showing a verification that did not happen, and our own hash
+is still there to catch a later corruption or compare two machines. A list that lives inside a
+repository is resolved through the API at a pinned commit, and if it is not there it is skipped and
+said to be skipped, never replaced with a differently named list.
 
 Sources, mutations, and the count, size and estimated time before it builds anything. Nothing
 is downloaded until you ask for it. In this shot two sources are selected but not downloaded,

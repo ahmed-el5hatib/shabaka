@@ -12,6 +12,14 @@ use std::process::Command;
 /// magnitude, not a measurement.
 pub const CRACK_RATE: f64 = 10_000.0;
 
+/// A file inside a git repository, pinned to a commit.
+pub struct Pinned {
+    pub repo: &'static str,
+    pub dir: &'static str,
+    pub file: &'static str,
+    pub sha: &'static str,
+}
+
 pub struct Source {
     pub id: &'static str,
     pub label: &'static str,
@@ -23,6 +31,9 @@ pub struct Source {
     pub integrity: Integrity,
     /// Not part of the default set: only downloaded when he asks for it.
     pub optional: bool,
+    /// When the list lives inside a repository, the file and the commit to
+    /// resolve it at. The url is then only for showing.
+    pub pinned: Option<Pinned>,
     pub note: &'static str,
 }
 
@@ -34,6 +45,7 @@ pub const SOURCES: &[Source] = &[
         bytes: Some(139_921_497),
         integrity: Integrity::NonePublished,
         optional: false,
+        pinned: None,
         note: "the classic leak, 14.3M lines",
     },
     Source {
@@ -43,16 +55,23 @@ pub const SOURCES: &[Source] = &[
         bytes: None,
         integrity: Integrity::NonePublished,
         optional: true,
+        pinned: None,
         note: "weakpass aggregated list",
     },
     Source {
         id: "seclists",
         label: "SecLists 10k most common",
-        url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10k-most-common.txt",
+        url: "https://github.com/danielmiessler/SecLists",
         bytes: None,
         integrity: Integrity::GitCommit("b4f3f3a96fb3"),
         optional: true,
-        note: "small, quick, good first pass, from a git repository",
+        pinned: Some(Pinned {
+            repo: "danielmiessler/SecLists",
+            dir: "Passwords/Common-Credentials",
+            file: "10k-most-common.txt",
+            sha: "b4f3f3a96fb3",
+        }),
+        note: "one file out of the repository, resolved at a pinned commit rather than a branch",
     },
 ];
 
@@ -107,6 +126,84 @@ pub fn download_checked(url: &str, dest: &Path, expected: Option<u64>) -> Result
     }
     fs::rename(&part, dest).map_err(|e| e.to_string())?;
     Ok(size)
+}
+
+/// Download and record the hash of what actually arrived.
+pub fn download_with_hash(url: &str, dest: &Path, expected: Option<u64>) -> Result<(u64, String), String> {
+    let size = download_checked(url, dest, expected)?;
+    let hash = write_hash_sidecar(dest)?;
+    Ok((size, hash))
+}
+
+/// The SHA-256 of a file, as coreutils prints it.
+pub fn sha256_of(path: &Path) -> Result<String, String> {
+    let out = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("could not run sha256sum: {e}"))?;
+    if !out.status.success() {
+        return Err("sha256sum failed".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.split_whitespace()
+        .next()
+        .map(|hash| hash.to_string())
+        .ok_or_else(|| "sha256sum printed nothing".to_string())
+}
+
+/// Write the hash next to the list, in the format `sha256sum -c` reads, so a
+/// later corruption is detectable and two machines can be compared. Even where
+/// the source publishes nothing, this is our own record of what arrived.
+pub fn write_hash_sidecar(path: &Path) -> Result<String, String> {
+    let hash = sha256_of(path)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "list".to_string());
+    let sidecar = path.with_extension("sha256");
+    fs::write(&sidecar, format!("{hash}  {name}\n")).map_err(|e| e.to_string())?;
+    Ok(hash)
+}
+
+/// The API url for one folder inside a repository at a pinned commit. The
+/// branch name never appears, so the listing does not move under us.
+pub fn pinned_listing_url(repo: &str, dir: &str, sha: &str) -> String {
+    format!("https://api.github.com/repos/{repo}/contents/{dir}?ref={sha}")
+}
+
+/// Pick one file out of a GitHub contents listing by its exact name. A name
+/// that is merely close is not a match: a wrong wordlist is worse than a
+/// missing one.
+pub fn pick_from_listing(listing: &str, file: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(listing).ok()?;
+    let entries = parsed.as_array()?;
+    for entry in entries {
+        if entry.get("name").and_then(|n| n.as_str()) == Some(file) {
+            return entry
+                .get("download_url")
+                .and_then(|u| u.as_str())
+                .map(|u| u.to_string());
+        }
+    }
+    None
+}
+
+/// Resolve a file inside a repository at a pinned commit, and say plainly when
+/// it is not there rather than reaching for something similar.
+pub fn resolve_pinned(repo: &str, dir: &str, file: &str, sha: &str) -> Result<String, String> {
+    let url = pinned_listing_url(repo, dir, sha);
+    let out = Command::new("curl")
+        .args(["-sSL", "--fail", "--max-time", "30"])
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("the listing at {sha} could not be read ({url})"));
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    pick_from_listing(&text, file).ok_or_else(|| {
+        format!("{file} is not in {dir} at {sha}: skipped rather than substituted")
+    })
 }
 
 /// What a source publishes that a download can be checked against. This is
@@ -760,5 +857,50 @@ mod shared_tests {
         assert!(installed(&dir).is_empty());
         assert!(installed(&root.join("nowhere")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_of_what_arrived_is_written_next_to_the_list() {
+        let dir = std::env::temp_dir().join(format!("shabaka-hash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mine.txt");
+        fs::write(&path, "abc").unwrap();
+        let hash = write_hash_sidecar(&path).expect("the hash should be written");
+        // sha256 of "abc"
+        assert_eq!(hash, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let sidecar = fs::read_to_string(dir.join("mine.sha256")).unwrap();
+        assert!(sidecar.contains(&hash), "{sidecar}");
+        assert!(sidecar.contains("mine.txt"), "{sidecar}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pinned_url_carries_the_commit_and_not_a_branch() {
+        let url = pinned_listing_url("danielmiessler/SecLists", "Passwords/Common-Credentials", "b4f3f3a96fb3");
+        assert!(url.contains("?ref=b4f3f3a96fb3"), "{url}");
+        assert!(!url.contains("master"), "a branch name must not be in the url: {url}");
+        assert!(url.contains("Passwords/Common-Credentials"), "{url}");
+    }
+
+    #[test]
+    fn a_file_is_picked_by_its_exact_name() {
+        let listing = r#"[
+            {"name":"10k-most-common.txt","download_url":"https://example/10k"},
+            {"name":"10k-most-common-passwords.txt","download_url":"https://example/other"}
+        ]"#;
+        assert_eq!(pick_from_listing(listing, "10k-most-common.txt"), Some("https://example/10k".to_string()));
+    }
+
+    #[test]
+    fn a_name_that_is_only_close_is_not_substituted() {
+        let listing = r#"[{"name":"10k-most-common-passwords.txt","download_url":"https://example/other"}]"#;
+        assert_eq!(pick_from_listing(listing, "10k-most-common.txt"), None);
+        assert_eq!(pick_from_listing("not json", "anything.txt"), None);
     }
 }

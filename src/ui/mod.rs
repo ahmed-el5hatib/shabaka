@@ -286,6 +286,12 @@ fn draw_preflight(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(format!("  - {note}"), Style::new().fg(WARN))));
     }
     lines.push(Line::from(""));
+    if !app.probe.suite_present() {
+        lines.push(Line::from(Span::styled(
+            "  some tools are missing: press o, then i, to install everything missing in one go",
+            Style::new().fg(WARN),
+        )));
+    }
     lines.push(hint("esc  back to the menu"));
     frame.render_widget(Paragraph::new(lines).block(panel(" preflight ")).wrap(Wrap { trim: false }), inset(area));
 }
@@ -1115,7 +1121,7 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_tools(frame: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(6), Constraint::Length(5)])
+        .constraints([Constraint::Min(6), Constraint::Length(7)])
         .split(inset(area));
 
     let header = Row::new(vec!["tool", "state", "what it is for"]).style(Style::new().fg(ACCENT));
@@ -1162,12 +1168,17 @@ fn draw_tools(frame: &mut Frame, area: Rect, app: &App) {
                 )));
             }
         }
-        None => lines.push(hint("↑↓ move   enter show the apt line   esc back")),
+        None => lines.push(hint(
+            "↑↓ move   enter show the apt line   i install everything missing   esc back",
+        )),
     }
     if let Some(note) = &app.tools_note {
         lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
     }
-    frame.render_widget(Paragraph::new(lines).block(panel(" install ")), chunks[1]);
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(" install ")).wrap(Wrap { trim: false }),
+        chunks[1],
+    );
 }
 
 fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {

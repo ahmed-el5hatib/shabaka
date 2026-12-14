@@ -338,6 +338,8 @@ pub struct App {
     /// stop to ask. A person who wants the question back turns this on.
     pub ask_before_deauth: bool,
     pub settings_sel: usize,
+    /// The batch install, waiting for the one confirmation.
+    pub install_all_pending: Option<Vec<&'static str>>,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -465,6 +467,7 @@ impl App {
             auto_ask_deauth: true,
             ask_before_deauth: false,
             settings_sel: 0,
+            install_all_pending: None,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -1518,36 +1521,40 @@ impl App {
             return;
         }
         let dir = wordlist::shared_dir();
-        let sources: Vec<(String, &'static str, &'static str, Option<u64>, String, String)> = plan
+        let sources: Vec<(&'static wordlist::Source, String)> = plan
             .sources
             .iter()
-            .map(|s| {
-                (
-                    s.id.to_string(),
-                    s.label,
-                    s.url,
-                    s.bytes,
-                    s.integrity.says(),
-                    format!("{}.txt", s.id),
-                )
-            })
+            .map(|s| (*s, format!("{}.txt", s.id)))
             .collect();
         self.builder.note = Some(format!("downloading {}", plan.size_line()));
         self.builder.fetched.clear();
         self.builder.job = Some(Job::spawn(move |tx| {
             let mut summary: Vec<String> = Vec::new();
-            for (id, label, url, bytes, integrity, file) in sources {
+            for (source, file) in sources {
                 let dest = dir.join(&file);
-                let _ = tx.send(crate::engine::JobEvent::Line(format!("downloading {label}")));
-                match wordlist::download_checked(url, &dest, bytes) {
-                    Ok(size) => summary.push(format!(
-                        "{label}: {} - {}",
+                let _ = tx.send(crate::engine::JobEvent::Line(format!("downloading {}", source.label)));
+                // a file inside a repository is resolved at the pinned commit,
+                // and skipped rather than substituted when it is not there
+                let url = match &source.pinned {
+                    Some(pin) => match wordlist::resolve_pinned(pin.repo, pin.dir, pin.file, pin.sha) {
+                        Ok(url) => url,
+                        Err(e) => {
+                            summary.push(format!("{}: skipped - {e}", source.label));
+                            continue;
+                        }
+                    },
+                    None => source.url.to_string(),
+                };
+                match wordlist::download_with_hash(&url, &dest, source.bytes) {
+                    Ok((size, hash)) => summary.push(format!(
+                        "{}: {} sha256 {} - {}",
+                        source.label,
                         wordlist::human_bytes(size),
-                        integrity
+                        &hash[..hash.len().min(16)],
+                        source.integrity.says()
                     )),
-                    Err(e) => summary.push(format!("{label}: failed - {e}")),
+                    Err(e) => summary.push(format!("{}: failed - {e}", source.label)),
                 }
-                let _ = id;
             }
             Ok(summary.join("\n"))
         }));
@@ -1570,6 +1577,40 @@ impl App {
             }
             Ok(format!("checked {} sources", parts.len()))
         }));
+    }
+
+    /// First press: print the whole apt command and ask once. Nothing runs yet.
+    pub fn ask_install_all(&mut self) {
+        let packages = tools::missing_packages(&self.tools);
+        let command = tools::batch_command(&packages);
+        self.tools_note = Some(format!("{command} - enter runs it, esc cancels"));
+        self.install_all_pending = Some(packages);
+    }
+
+    /// Enter after the question: one apt call for the set, then detection
+    /// again, then a line per tool that is still missing.
+    pub fn install_all_now(&mut self) {
+        let Some(packages) = self.install_all_pending.take() else { return };
+        if packages.is_empty() {
+            self.tools_note = Some("nothing to install: every tool in the list is there".to_string());
+            return;
+        }
+        self.log("tools", format!("install everything missing: {}", tools::batch_command(&packages)), true);
+        match tools::install_batch(&packages) {
+            Ok(msg) => {
+                self.tools = tools::detect();
+                let still = tools::batch_summary(&self.tools);
+                self.tools_note = Some(if still.is_empty() {
+                    format!("{msg}; every tool in the list is there now")
+                } else {
+                    format!("{msg}; {}", still.join(" / "))
+                });
+            }
+            Err(e) => {
+                self.tools = tools::detect();
+                self.tools_note = Some(e);
+            }
+        }
     }
 
     pub fn install_tool(&mut self, index: usize) {
@@ -2558,6 +2599,12 @@ impl App {
             Screen::Tools => match code {
                 KeyCode::Up => self.tools_sel = self.move_in(self.tools.len(), self.tools_sel, -1),
                 KeyCode::Down => self.tools_sel = self.move_in(self.tools.len(), self.tools_sel, 1),
+                KeyCode::Char('i') => self.ask_install_all(),
+                KeyCode::Esc if self.install_all_pending.is_some() => {
+                    self.install_all_pending = None;
+                    self.tools_note = Some("nothing installed".to_string());
+                }
+                KeyCode::Enter if self.install_all_pending.is_some() => self.install_all_now(),
                 KeyCode::Enter => {
                     if self.tools_pending == Some(self.tools_sel) {
                         self.install_tool(self.tools_sel);
