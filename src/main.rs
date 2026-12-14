@@ -1,0 +1,143 @@
+//! shabaka - a guided TUI over the aircrack-ng toolchain.
+//!
+//! Scaffolding stage: the shell (banner, menu, preflight probe) is real; the
+//! attack flow screens are not wired yet.
+
+mod advice;
+mod audit;
+mod baseline;
+mod app;
+mod capture;
+mod devices;
+mod engine;
+mod model;
+mod parse;
+mod plan;
+mod session;
+mod tools;
+mod wordlist;
+mod probe;
+mod ui;
+
+use std::io;
+
+use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+
+fn main() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let probe = probe::Probe::run();
+
+    if args.iter().any(|a| a == "--probe") {
+        print!("{}", probe.as_text());
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("shabaka {}", env!("CARGO_PKG_VERSION"));
+        println!("el5hatib");
+        println!("github.com/ahmed-el5hatib");
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("shabaka {}", env!("CARGO_PKG_VERSION"));
+        println!("el5hatib");
+        println!("github.com/ahmed-el5hatib");
+        println!();
+        println!("usage: shabaka [--sim] [--probe] [--help]");
+        println!("  --sim     walk the whole flow with no radio, every step marked simulated");
+        println!("  --probe   print the environment report as plain text and exit");
+        println!("  --audit   scan the LAN, diff against the stored baseline, write a report and exit");
+        println!("  --version print the version and exit");
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--audit") {
+        let session = session::Session::new("audit")?;
+        let arp = devices::arp_table();
+        let found = devices::scan(arp);
+        let fresh = baseline::snapshot(
+            &found,
+            &[],
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        );
+        let changes = match baseline::load() {
+            Some(old) => baseline::diff(&old, &fresh),
+            None => vec!["first snapshot stored as the baseline".to_string()],
+        };
+        baseline::save(&fresh).ok();
+        let mut body = String::from("# shabaka audit\n\n");
+        body.push_str(&format!("- taken: {}\n", fresh.taken));
+        body.push_str(&format!("- devices: {}\n\n", found.len()));
+        for device in &found {
+            body.push_str(&format!(
+                "- {} {} {} ports {:?} {}\n",
+                device.ip,
+                device.mac,
+                if device.hostname.is_empty() { "-" } else { &device.hostname },
+                device.ports,
+                if device.known { "known" } else { "STRANGER" }
+            ));
+        }
+        body.push_str("\n## what changed\n\n");
+        if changes.is_empty() {
+            body.push_str("- nothing changed since the last snapshot\n");
+        }
+        for change in &changes {
+            body.push_str(&format!("- {change}\n"));
+        }
+        let path = session.write_text("audit.md", &body)?;
+        println!("{body}");
+        println!("written to {}", path.display());
+        return Ok(());
+    }
+
+    let simulated = args.iter().any(|a| a == "--sim") || std::env::var("SHABAKA_SIM").is_ok();
+    let engine = engine::Engine::new(simulated);
+    let session = match session::Session::new(if engine.simulated() { "simulated" } else { "real" }) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("could not create a session folder: {e}");
+            return Err(e);
+        }
+    };
+    let mut app = app::App::new(probe, session, engine);
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+
+    let result = run(&mut terminal, &mut app);
+    app.shutdown();
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    result
+}
+
+fn run<B: ratatui::backend::Backend>(terminal: &mut Terminal<B>, app: &mut app::App) -> io::Result<()> {
+    loop {
+        terminal.draw(|frame| ui::draw(frame, app))?;
+
+        if event::poll(std::time::Duration::from_millis(200))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    app.handle_key(key.code, key.modifiers);
+                }
+            }
+        }
+        app.tick();
+
+        if app.should_quit {
+            return Ok(());
+        }
+    }
+}

@@ -1,0 +1,1017 @@
+//! Drawing. One function per screen; the state lives in `app`.
+
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, List, ListItem, Paragraph, Row, Table, Wrap};
+use ratatui::Frame;
+
+use crate::app::{App, Screen, MENU};
+use crate::probe::Probe;
+use crate::wordlist;
+
+pub const ACCENT: Color = Color::Rgb(0, 214, 178);
+pub const ACCENT_DIM: Color = Color::Rgb(0, 122, 104);
+pub const INK: Color = Color::Rgb(206, 214, 214);
+pub const DIM: Color = Color::Rgb(122, 134, 134);
+pub const BAD: Color = Color::Rgb(226, 96, 88);
+pub const WARN: Color = Color::Rgb(226, 184, 84);
+pub const BG: Color = Color::Rgb(10, 16, 18);
+
+const BANNER: [&str; 7] = [
+    "",
+    "",
+    "███████ █     █  █████  ██████   █████  █    █  █████ ",
+    "█       █     █ █     █ █     █ █     █ █   █  █     █",
+    "███████ ███████ ███████ ██████  ███████ ████   ███████",
+    "      █ █     █ █     █ █     █ █     █ █   █  █     █",
+    "███████ █     █ █     █ ██████  █     █ █    █ █     █",
+];
+
+const SHADE: [Color; 7] = [
+    BG,
+    BG,
+    Color::Rgb(0, 150, 128),
+    Color::Rgb(0, 178, 150),
+    Color::Rgb(0, 214, 178),
+    Color::Rgb(0, 178, 150),
+    Color::Rgb(0, 150, 128),
+];
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(Style::new().bg(BG)), area);
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(7),
+            Constraint::Length(3),
+            Constraint::Min(6),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    draw_banner(frame, rows[0]);
+    draw_subtitle(frame, rows[1], app);
+
+    match app.screen {
+        Screen::Menu => draw_menu(frame, rows[2], app),
+        Screen::Preflight => draw_preflight(frame, rows[2], app),
+        Screen::Adapters => draw_adapters(frame, rows[2], app),
+        Screen::Monitor => draw_monitor(frame, rows[2], app),
+        Screen::Scan => draw_scan(frame, rows[2], app),
+        Screen::Target => draw_target(frame, rows[2], app),
+        Screen::Capture => draw_capture(frame, rows[2], app),
+        Screen::Deauth => draw_deauth(frame, rows[2], app),
+        Screen::Pmkid => draw_pmkid(frame, rows[2], app),
+        Screen::Wps => draw_wps(frame, rows[2], app),
+        Screen::Wordlist => draw_wordlist(frame, rows[2], app),
+        Screen::Builder => draw_builder(frame, rows[2], app),
+        Screen::Tools => draw_tools(frame, rows[2], app),
+        Screen::Devices => draw_devices(frame, rows[2], app),
+        Screen::Coverage => draw_coverage(frame, rows[2], app),
+        Screen::Report => draw_report(frame, rows[2], app),
+    }
+
+    draw_status(frame, rows[3], app);
+}
+
+fn draw_banner(frame: &mut Frame, area: Rect) {
+    let lines: Vec<Line> = BANNER
+        .iter()
+        .enumerate()
+        .map(|(i, row)| Line::from(Span::styled(*row, Style::new().fg(SHADE[i]))))
+        .collect();
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+}
+
+fn draw_subtitle(frame: &mut Frame, area: Rect, app: &App) {
+    let suite = app.probe.suite_present();
+    let line = Line::from(vec![
+        Span::styled("wifi audit", Style::new().fg(INK).add_modifier(Modifier::BOLD)),
+        Span::styled("  ·  ", Style::new().fg(ACCENT_DIM)),
+        Span::styled("a guided run over aircrack-ng", Style::new().fg(DIM)),
+        Span::styled("  ·  ", Style::new().fg(ACCENT_DIM)),
+        Span::styled(
+            if app.simulated() {
+                "simulated engine".to_string()
+            } else if suite {
+                "toolchain ready".to_string()
+            } else {
+                "toolchain not installed".to_string()
+            },
+            Style::new().fg(if app.simulated() {
+                WARN
+            } else if suite {
+                ACCENT
+            } else {
+                WARN
+            }),
+        ),
+    ]);
+    let credit = Line::from(vec![
+        Span::styled("el5hatib", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled("   ·   ", Style::new().fg(ACCENT_DIM)),
+        Span::styled("github.com/ahmed-el5hatib", Style::new().fg(DIM)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(vec![line, credit, Line::from("")]).alignment(Alignment::Center),
+        area,
+    );
+}
+
+fn draw_menu(frame: &mut Frame, area: Rect, app: &mut App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(56), Constraint::Percentage(44)])
+        .split(area);
+
+    let items: Vec<ListItem> = MENU
+        .iter()
+        .map(|entry| {
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{} ", entry.key), Style::new().fg(ACCENT_DIM)),
+                Span::styled("● ", Style::new().fg(ACCENT)),
+                Span::styled(format!("{:<13}", entry.label), Style::new().fg(INK)),
+                Span::styled(entry.note, Style::new().fg(DIM)),
+            ]))
+        })
+        .collect();
+
+    let list = List::new(items)
+        .block(panel(" run "))
+        .highlight_style(
+            Style::new().bg(ACCENT_DIM).fg(Color::Rgb(240, 255, 250)).add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("▌");
+    frame.render_stateful_widget(list, inset(cols[0]), &mut app.menu);
+
+    draw_env_panel(frame, inset(cols[1]), &app.probe);
+}
+
+fn draw_env_panel(frame: &mut Frame, area: Rect, probe: &Probe) {
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled("this machine", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))));
+    if probe.adapters.is_empty() {
+        lines.push(Line::from(Span::styled("  no wireless adapter", Style::new().fg(BAD))));
+    } else {
+        for a in &probe.adapters {
+            lines.push(Line::from(Span::styled(format!("  {}", a.name), Style::new().fg(INK))));
+            lines.push(Line::from(Span::styled(
+                format!("    {}", a.monitor.label()),
+                Style::new().fg(status_color(a.monitor.ok())),
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("toolchain", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))));
+    for t in &probe.tools {
+        let (mark, color) = if t.present { ("found", ACCENT) } else { ("missing", BAD) };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {:<12}", t.name), Style::new().fg(INK)),
+            Span::styled(mark, Style::new().fg(color)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("privileges", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))));
+    lines.push(Line::from(Span::styled(
+        format!(
+            "  {}",
+            if probe.root { "root".to_string() } else { format!("not root, capeff 0x{:x}", probe.capabilities) }
+        ),
+        Style::new().fg(if probe.root { ACCENT } else { WARN }),
+    )));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("session  {}", app_dir_short(probe)),
+        Style::new().fg(DIM),
+    )));
+
+    frame
+        .render_widget(Paragraph::new(lines).block(panel(" environment ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn app_dir_short(_probe: &Probe) -> String {
+    "~/.local/share/shabaka/sessions".to_string()
+}
+
+fn draw_preflight(frame: &mut Frame, area: Rect, app: &App) {
+    let probe = &app.probe;
+    let mut lines: Vec<Line> = Vec::new();
+    let adapter_ok = !probe.adapters.is_empty();
+    lines.push(check(
+        adapter_ok,
+        "wireless adapter".into(),
+        if adapter_ok { format!("{} found", probe.adapters.len()) } else { "none on this machine".into() },
+    ));
+    for a in &probe.adapters {
+        lines.push(Line::from(Span::styled(
+            format!("        {}  driver {}", a.name, a.driver.clone().unwrap_or_else(|| "unknown".into())),
+            Style::new().fg(DIM),
+        )));
+        let ok = a.monitor.ok();
+        lines.push(check(
+            ok.unwrap_or(false),
+            format!("        {}", a.monitor.label()),
+            if ok.is_none() { "cannot be read here".into() } else { String::new() },
+        ));
+    }
+    let suite = probe.suite_present();
+    lines.push(check(
+        suite,
+        "aircrack-ng toolchain".into(),
+        if suite { "airmon-ng, airodump-ng, aireplay-ng, aircrack-ng".into() } else { format!("{} of {} tools missing", probe.missing_count(), probe.tools.len()) },
+    ));
+    lines.push(check(
+        probe.root,
+        "privileges".into(),
+        if probe.root { "root".into() } else { format!("not root, capeff 0x{:x}", probe.capabilities) },
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("what this means", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))));
+    if probe.notes.is_empty() {
+        lines.push(Line::from(Span::styled("  nothing in the way of a run.", Style::new().fg(INK))));
+    }
+    for note in &probe.notes {
+        lines.push(Line::from(Span::styled(format!("  - {note}"), Style::new().fg(WARN))));
+    }
+    lines.push(Line::from(""));
+    lines.push(hint("esc  back to the menu"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" preflight ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_adapters(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines = Vec::new();
+    if app.probe.adapters.is_empty() {
+        lines.push(Line::from(Span::styled("no wireless adapter on this machine.", Style::new().fg(BAD))));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "plug one in, or run with --sim to walk the flow without a radio.",
+            Style::new().fg(DIM),
+        )));
+    } else {
+        for (i, adapter) in app.probe.adapters.iter().enumerate() {
+            let chosen = app.iface.as_deref() == Some(adapter.name.as_str());
+            let cursor = if i == app.adapter_sel { "▌" } else { " " };
+            lines.push(Line::from(vec![
+                Span::styled(cursor, Style::new().fg(ACCENT)),
+                Span::styled(format!(" {:<10}", adapter.name), Style::new().fg(INK).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!("driver {:<12}", adapter.driver.clone().unwrap_or_else(|| "unknown".into())),
+                    Style::new().fg(DIM),
+                ),
+                Span::styled(
+                    adapter.monitor.label(),
+                    Style::new().fg(status_color(adapter.monitor.ok())),
+                ),
+                Span::styled(if chosen { "   selected" } else { "" }, Style::new().fg(ACCENT)),
+            ]));
+        }
+        lines.push(Line::from(""));
+        lines.push(hint("↑↓ move   enter select   esc back"));
+    }
+    frame.render_widget(Paragraph::new(lines).block(panel(" adapters ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_monitor(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines = Vec::new();
+    lines.push(kv("adapter", app.iface.clone().unwrap_or_else(|| "-".into()), INK));
+    lines.push(kv(
+        "monitor interface",
+        app.mon.clone().unwrap_or_else(|| "not enabled".into()),
+        if app.mon.is_some() { ACCENT } else { DIM },
+    ));
+    lines.push(kv(
+        "network manager",
+        if app.nm_released { "released the adapter".into() } else { "untouched".into() },
+        DIM,
+    ));
+    let managers = crate::probe::managers();
+    lines.push(kv(
+        "holding the card",
+        if managers.is_empty() { "nothing detected".to_string() } else { managers.join(", ") },
+        if managers.is_empty() { DIM } else { WARN },
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "the adapter is put back to managed mode on exit, on Ctrl+C, and on a panic.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(Span::styled(
+        "a pulled adapter or a SIGKILL cannot be caught; the report says what was restored.",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(""));
+    lines.push(hint(if app.mon.is_some() { "enter  restore managed mode   esc back" } else { "enter  enable monitor mode   esc back" }));
+    frame.render_widget(Paragraph::new(lines).block(panel(" monitor mode ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_scan(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(4)])
+        .split(inset(area));
+
+    let header = Row::new(vec!["ssid", "bssid", "ch", "band", "encryption", "signal", "clients"])
+        .style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let rows: Vec<Row> = app
+        .aps
+        .iter()
+        .map(|ap| {
+            Row::new(vec![
+                Cell::from(if ap.ssid.is_empty() { "<hidden>".to_string() } else { ap.ssid.clone() }),
+                Cell::from(ap.bssid.clone()),
+                Cell::from(ap.channel.to_string()),
+                Cell::from(ap.band().label().to_string()),
+                Cell::from(ap.encryption()),
+                Cell::from(format!("{} dBm", ap.signal)),
+                Cell::from(ap.clients.to_string()),
+            ])
+            .style(Style::new().fg(INK))
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(22),
+            Constraint::Length(18),
+            Constraint::Length(3),
+            Constraint::Length(4),
+            Constraint::Length(22),
+            Constraint::Length(8),
+            Constraint::Length(7),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(" scan "));
+    frame.render_widget(table, chunks[0]);
+
+    let mut footer = Vec::new();
+    if app.aps.is_empty() {
+        footer.push(Line::from(Span::styled(
+            if app.scanning { "scanning..." } else { "enter to start a scan" },
+            Style::new().fg(DIM),
+        )));
+    }
+    for note in app.twins.iter().take(1) {
+        footer.push(Line::from(Span::styled(format!("  evil twin? {note}"), Style::new().fg(BAD))));
+    }
+    if !app.signal_history.is_empty() {
+        footer.push(Line::from(vec![
+            Span::styled("  signal ", Style::new().fg(DIM)),
+            Span::styled(sparkline(&app.signal_history), Style::new().fg(ACCENT)),
+        ]));
+    }
+    footer.push(hint(if app.scanning { "enter stop   esc back" } else { "enter start   esc back" }));
+    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_target(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(5)])
+        .split(inset(area));
+
+    let header = Row::new(vec!["", "ssid", "bssid", "ch", "encryption", "pmf"])
+        .style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let rows: Vec<Row> = app
+        .aps
+        .iter()
+        .map(|ap| {
+            let chosen = app.target.as_ref().map(|t| t.bssid == ap.bssid).unwrap_or(false);
+            Row::new(vec![
+                Cell::from(if chosen { "▌" } else { " " }),
+                Cell::from(if ap.ssid.is_empty() { "<hidden>".to_string() } else { ap.ssid.clone() }),
+                Cell::from(ap.bssid.clone()),
+                Cell::from(ap.channel.to_string()),
+                Cell::from(ap.encryption()),
+                Cell::from(ap.pmf.label().replace("802.11w ", "")),
+            ])
+            .style(if chosen { Style::new().fg(Color::Rgb(240, 255, 250)).bg(ACCENT_DIM) } else { Style::new().fg(INK) })
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Length(20),
+            Constraint::Length(18),
+            Constraint::Length(3),
+            Constraint::Length(22),
+            Constraint::Length(18),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(" target "));
+    frame.render_widget(table, chunks[0]);
+
+    let mut lines = Vec::new();
+    match &app.target {
+        Some(t) => {
+            lines.push(Line::from(vec![
+                Span::styled("locked: ", Style::new().fg(DIM)),
+                Span::styled(format!("{} on channel {}", t.ssid, t.channel), Style::new().fg(ACCENT)),
+            ]));
+        }
+        None => lines.push(Line::from(Span::styled("no target yet", Style::new().fg(DIM)))),
+    }
+    for note in app.twins.iter().take(1) {
+        lines.push(Line::from(Span::styled(format!("  evil twin? {note}"), Style::new().fg(BAD))));
+    }
+    lines.push(hint("↑↓ move   enter lock the channel   esc back"));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_capture(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(11), Constraint::Min(3)])
+        .split(inset(area));
+
+    let run = &app.run;
+    let mut lines = Vec::new();
+    match &app.target {
+        Some(t) => {
+            lines.push(kv("target", format!("{}  {}", t.ssid, t.bssid), INK));
+            lines.push(kv("channel", format!("{} locked ({})", t.channel, t.band().label()), INK));
+            lines.push(kv("encryption", t.encryption(), INK));
+        }
+        None => lines.push(Line::from(Span::styled("no target: pick one first", Style::new().fg(BAD)))),
+    }
+    lines.push(kv(
+        "pmf",
+        run.pmf.label().to_string(),
+        if run.pmf.deauth_works() { ACCENT } else { WARN },
+    ));
+    lines.push(kv("client", run.client.clone().unwrap_or_else(|| "none visible".into()), INK));
+    lines.push(kv(
+        "strategy",
+        format!("{} frames per round, {} round(s) of {}", run.frames, run.max_rounds, run.rounds),
+        INK,
+    ));
+    lines.push(kv("phase", run.phase.label().to_string(), if app.capturing { ACCENT } else { DIM }));
+    lines.push(kv(
+        "frames seen",
+        format!("{} packets, {} handshake(s)", app.packets, app.handshakes),
+        INK,
+    ));
+    lines.push(kv(
+        "verified",
+        match &run.verify {
+            Some(v) => v.summary(),
+            None => "not checked yet".to_string(),
+        },
+        match &run.verify {
+            Some(v) if v.complete() => ACCENT,
+            Some(_) => BAD,
+            None => DIM,
+        },
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(run.path.to_string(), Style::new().fg(WARN))));
+    frame.render_widget(Paragraph::new(lines).block(panel(" handshake ")).wrap(Wrap { trim: false }), chunks[0]);
+
+    let mut footer = Vec::new();
+    if let Some(job) = &app.deauth_job {
+        for line in job.tail(2) {
+            footer.push(Line::from(Span::styled(line, Style::new().fg(DIM))));
+        }
+    }
+    if let Some(note) = &app.deauth_note {
+        footer.push(Line::from(Span::styled(note.clone(), Style::new().fg(DIM))));
+    }
+    footer.push(hint(if app.capturing {
+        "enter stop   esc back"
+    } else {
+        "enter start the strategy   esc back"
+    }));
+    frame.render_widget(Paragraph::new(footer), chunks[1]);
+}
+
+fn draw_deauth(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(9), Constraint::Min(3)])
+        .split(inset(area));
+
+    let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "this sends frames at one network. pick it from the list; nothing carries over.",
+        Style::new().fg(WARN),
+    )));
+    lines.push(Line::from(""));
+    match app.aps.get(app.deauth_sel) {
+        Some(ap) => {
+            lines.push(kv("network", if ap.ssid.is_empty() { "<hidden>".to_string() } else { ap.ssid.clone() }, ACCENT));
+            lines.push(kv("bssid", ap.bssid.clone(), INK));
+            lines.push(kv("channel", format!("{} ({})", ap.channel, ap.band().label()), INK));
+            lines.push(kv("encryption", ap.encryption(), INK));
+            lines.push(kv("frames", app.deauth_frames.to_string(), INK));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("↑↓ picks the network   enter confirms and sends   esc backs out ({}/{})", app.deauth_sel + 1, app.aps.len()),
+                Style::new().fg(DIM),
+            )));
+        }
+        None => lines.push(Line::from(Span::styled(
+            "no networks scanned yet: run the scan first",
+            Style::new().fg(BAD),
+        ))),
+    }
+    frame.render_widget(Paragraph::new(lines).block(panel(" deauth ")).wrap(Wrap { trim: false }), chunks[0]);
+
+    let mut footer = Vec::new();
+    if let Some(note) = &app.deauth_note {
+        footer.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
+    }
+    if let Some(job) = &app.deauth_job {
+        for line in job.tail(2) {
+            footer.push(Line::from(Span::styled(line, Style::new().fg(DIM))));
+        }
+    }
+    footer.push(hint("+/- frames   enter send   esc back"));
+    frame.render_widget(Paragraph::new(footer), chunks[1]);
+}
+
+fn draw_pmkid(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "PMKID needs no client: it is the path when PMF is on and deauth is ignored.",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    lines.push(kv(
+        "state",
+        if app.pmkid_job.is_some() { "listening".to_string() } else { app.pmkid_note.clone().unwrap_or_else(|| "idle".into()) },
+        if app.pmkid_note.as_deref().map(|n| n.contains("captured")).unwrap_or(false) { ACCENT } else { INK },
+    ));
+    if let Some(job) = &app.pmkid_job {
+        for line in job.tail(6) {
+            lines.push(Line::from(Span::styled(line, Style::new().fg(DIM))));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(hint("enter run   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" pmkid ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_wps(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(4), Constraint::Length(2)])
+        .split(inset(area));
+    let header = Row::new(vec!["bssid", "ssid", "locked", "vendor"]).style(Style::new().fg(ACCENT));
+    let rows: Vec<Row> = app
+        .wps_rows
+        .iter()
+        .map(|row| {
+            Row::new(vec![
+                Cell::from(row.bssid.clone()),
+                Cell::from(row.ssid.clone()),
+                Cell::from(if row.locked { "yes" } else { "no" }),
+                Cell::from(row.vendor.clone()),
+            ])
+            .style(Style::new().fg(INK))
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [Constraint::Length(18), Constraint::Length(24), Constraint::Length(7), Constraint::Length(12)],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(" wps "));
+    frame.render_widget(table, chunks[0]);
+    let footer = vec![
+        Line::from(Span::styled(
+            if app.wps_rows.is_empty() { "no check run yet".to_string() } else { format!("{} access point(s)", app.wps_rows.len()) },
+            Style::new().fg(DIM),
+        )),
+        hint(if app.wps_job.is_some() { "checking..." } else { "enter check   esc back" }),
+    ];
+    frame.render_widget(Paragraph::new(footer), chunks[1]);
+}
+
+fn draw_wordlist(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(8), Constraint::Min(4)])
+        .split(inset(area));
+
+    let items: Vec<ListItem> = app
+        .lists
+        .iter()
+        .map(|l| {
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{:<44}", l.label), Style::new().fg(INK)),
+                Span::styled(format!("{:<8}", l.origin), Style::new().fg(DIM)),
+                Span::styled(format!("{} entries", l.entries), Style::new().fg(DIM)),
+            ]))
+        })
+        .collect();
+    let mut state = ratatui::widgets::ListState::default();
+    state.select(Some(app.list_sel));
+    let list = List::new(items)
+        .block(panel(" wordlists "))
+        .highlight_style(Style::new().bg(ACCENT_DIM).fg(Color::Rgb(240, 255, 250)));
+    frame.render_stateful_widget(list, chunks[0], &mut state);
+
+    let mut lines = Vec::new();
+    if let Some(found) = &app.found {
+        lines.push(Line::from(vec![
+            Span::styled("passphrase  ", Style::new().fg(DIM)),
+            Span::styled(found.clone(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    if let Some(note) = &app.crack_note {
+        lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
+    }
+    if let Some(job) = &app.crack_job {
+        for line in job.tail(3) {
+            lines.push(Line::from(Span::styled(line, Style::new().fg(DIM))));
+        }
+    }
+    if let Some(note) = &app.export_note {
+        lines.push(Line::from(Span::styled(
+            format!("hashcat: hashcat -m 22000 handshake.22000 <list>  ({note})"),
+            Style::new().fg(DIM),
+        )));
+    }
+    lines.push(Line::from(""));
+    if let Some(input) = &app.pass_input {
+        lines.push(Line::from(vec![
+            Span::styled("  candidate  ", Style::new().fg(DIM)),
+            Span::styled(input.buf.clone(), Style::new().fg(ACCENT)),
+            Span::styled("  (enter to check against the selected list)", Style::new().fg(DIM)),
+        ]));
+    }
+    lines.push(hint("↑↓ list   enter run   c check a candidate   g generate   e export   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" run ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
+    let b = &app.builder;
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(if b.row == 0 { "▌" } else { " " }, Style::new().fg(ACCENT)),
+        Span::styled(" profile     ", Style::new().fg(DIM)),
+        Span::styled(format!("{}", b.profile.label()), Style::new().fg(ACCENT)),
+        Span::styled(format!("   {}", b.profile.detail()), Style::new().fg(DIM)),
+    ]));
+    lines.push(Line::from(Span::styled(" sources", Style::new().fg(ACCENT))));
+    for (i, src) in wordlist::SOURCES.iter().enumerate() {
+        let on = b.has_source(src.id);
+        let size = b
+            .sizes
+            .iter()
+            .find(|(id, _, _)| *id == src.id)
+            .map(|(_, size, checked)| match (size, checked) {
+                (Some(n), _) => wordlist::human_bytes(*n),
+                (None, true) => "size unknown".to_string(),
+                (None, false) => "size not checked".to_string(),
+            })
+            .unwrap_or_else(|| "size not checked".to_string());
+        lines.push(Line::from(vec![
+            Span::styled(if b.row == i + 1 { "▌" } else { " " }, Style::new().fg(ACCENT)),
+            Span::styled(format!("  [{}] {:<26}", if on { "x" } else { " " }, src.label), Style::new().fg(INK)),
+            Span::styled(format!("{:<12}", size), Style::new().fg(DIM)),
+            Span::styled(src.note, Style::new().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(" mutations", Style::new().fg(ACCENT))));
+    for (i, m) in wordlist::MUTATIONS.iter().enumerate() {
+        let on = b.mutations.contains(m);
+        lines.push(Line::from(vec![
+            Span::styled(if b.row == i + 1 + wordlist::SOURCES.len() { "▌" } else { " " }, Style::new().fg(ACCENT)),
+            Span::styled(format!("  [{}] {}", if on { "x" } else { " " }, m.label()), Style::new().fg(INK)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    match &b.plan {
+        Some(plan) => {
+            lines.push(Line::from(Span::styled(
+                format!("plan   {}", plan.summary()),
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )));
+            if plan.capped {
+                lines.push(Line::from(Span::styled(
+                    "capped at the entry limit; the tail of the sources is not in this build",
+                    Style::new().fg(WARN),
+                )));
+            }
+        }
+        None => lines.push(Line::from(Span::styled(
+            "plan   not computed yet: count, size and time come before the build",
+            Style::new().fg(WARN),
+        ))),
+    }
+    if let Some(note) = &b.note {
+        lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(DIM))));
+    }
+    if let Some(built) = &b.built {
+        lines.push(Line::from(Span::styled(format!("built  {}", built.display()), Style::new().fg(DIM))));
+    }
+    lines.push(Line::from(""));
+    lines.push(hint("↑↓ move   space toggle   s sizes   d download   p plan   b build   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" builder ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_tools(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(6), Constraint::Length(6)])
+        .split(inset(area));
+
+    let header = Row::new(vec!["tool", "state", "what it is for"]).style(Style::new().fg(ACCENT));
+    let rows: Vec<Row> = app
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            Row::new(vec![
+                Cell::from(format!("{}{}", if i == app.tools_sel { "▌ " } else { "  " }, t.spec.bin)),
+                Cell::from(if t.present() { "found" } else { "missing" }),
+                Cell::from(t.spec.what),
+            ])
+            .style(if i == app.tools_sel {
+                Style::new().fg(Color::Rgb(240, 255, 250)).bg(ACCENT_DIM)
+            } else if t.present() {
+                Style::new().fg(INK)
+            } else {
+                Style::new().fg(BAD)
+            })
+        })
+        .collect();
+    let table = Table::new(rows, [Constraint::Length(18), Constraint::Length(9), Constraint::Length(40)])
+        .header(header)
+        .column_spacing(1)
+        .block(panel(" tools "));
+    frame.render_widget(table, chunks[0]);
+
+    let mut lines = Vec::new();
+    match app.tools_pending {
+        Some(index) => {
+            if let Some(tool) = app.tools.get(index) {
+                lines.push(Line::from(Span::styled(
+                    format!("about to run: {}", crate::tools::apt_command(tool.spec)),
+                    Style::new().fg(WARN),
+                )));
+                lines.push(Line::from(vec![
+                    Span::styled("type yes to confirm: ", Style::new().fg(DIM)),
+                    Span::styled(app.tools_input.buf.clone(), Style::new().fg(INK)),
+                ]));
+                lines.push(Line::from(Span::styled(
+                    "nothing is installed without this line.",
+                    Style::new().fg(DIM),
+                )));
+            }
+        }
+        None => lines.push(hint("↑↓ move   enter show the apt line   esc back")),
+    }
+    if let Some(note) = &app.tools_note {
+        lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(INK))));
+    }
+    frame.render_widget(Paragraph::new(lines).block(panel(" install ")), chunks[1]);
+}
+
+fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(6), Constraint::Length(9)])
+        .split(inset(area));
+
+    let header = Row::new(vec!["", "ip", "mac", "hostname", "open ports", "allowlist"])
+        .style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let rows: Vec<Row> = app
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            Row::new(vec![
+                Cell::from(if i == app.devices_sel { "▌" } else { " " }),
+                Cell::from(d.ip.clone()),
+                Cell::from(d.mac.clone()),
+                Cell::from(if d.hostname.is_empty() { "-".to_string() } else { d.hostname.clone() }),
+                Cell::from(d.port_list()),
+                Cell::from(if d.known { "known" } else { "STRANGER" }),
+            ])
+            .style(if i == app.devices_sel {
+                Style::new().fg(Color::Rgb(240, 255, 250)).bg(ACCENT_DIM)
+            } else if d.known {
+                Style::new().fg(INK)
+            } else {
+                Style::new().fg(BAD)
+            })
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Length(15),
+            Constraint::Length(18),
+            Constraint::Length(18),
+            Constraint::Length(30),
+            Constraint::Length(10),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .block(panel(" devices "));
+    frame.render_widget(table, chunks[0]);
+
+    let mut lines = Vec::new();
+    if let Some(device) = app.devices.get(app.devices_sel) {
+        lines.push(Line::from(vec![
+            Span::styled(device.label(), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("   vendor {}", device.vendor), Style::new().fg(DIM)),
+        ]));
+        for flag in crate::devices::flags(device) {
+            lines.push(Line::from(vec![
+                Span::styled("  ! ", Style::new().fg(WARN)),
+                Span::styled(flag.what, Style::new().fg(INK)),
+            ]));
+            lines.push(Line::from(Span::styled(format!("    fix: {}", flag.fix), Style::new().fg(DIM))));
+        }
+        if crate::devices::flags(device).is_empty() {
+            lines.push(Line::from(Span::styled("  nothing exposed on the checked ports", Style::new().fg(DIM))));
+        }
+    } else if let Some(note) = &app.devices_note {
+        lines.push(Line::from(Span::styled(note.clone(), Style::new().fg(DIM))));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "discovery and port checks only: nothing here logs in to a device.",
+            Style::new().fg(DIM),
+        )));
+    }
+    for change in app.drift.iter().take(3) {
+        lines.push(Line::from(Span::styled(format!("  drift: {change}"), Style::new().fg(WARN))));
+    }
+    lines.push(hint("↑↓ move   enter scan   k remember   x forget   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" what it exposes ")).wrap(Wrap { trim: false }), chunks[1]);
+}
+
+fn draw_coverage(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        "signal per network, one column per scan sample, newest on the right",
+        Style::new().fg(DIM),
+    )));
+    lines.push(Line::from(""));
+    if app.coverage.is_empty() {
+        lines.push(Line::from(Span::styled("no samples yet: run a scan", Style::new().fg(DIM))));
+    }
+    for (bssid, ssid, samples) in app.coverage.iter().take(12) {
+        let recent: Vec<i32> = samples.iter().rev().take(60).rev().copied().collect();
+        let mut spans = vec![Span::styled(format!("  {:<18}", if ssid.is_empty() { "<hidden>" } else { ssid }), Style::new().fg(INK))];
+        for value in &recent {
+            let colour = if *value >= -55 {
+                ACCENT
+            } else if *value >= -70 {
+                WARN
+            } else {
+                BAD
+            };
+            spans.push(Span::styled("█", Style::new().fg(colour)));
+        }
+        spans.push(Span::styled(
+            format!("  {} dBm  {}", recent.last().copied().unwrap_or(0), bssid),
+            Style::new().fg(DIM),
+        ));
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "green is strong, yellow is usable, red is a weak spot",
+        Style::new().fg(DIM),
+    )));
+    lines.push(hint("r clear the history   esc back"));
+    frame.render_widget(Paragraph::new(lines).block(panel(" coverage ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_report(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines: Vec<Line> = Vec::new();
+    if app.report_text.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "the report is written from what was actually logged in this session.",
+            Style::new().fg(DIM),
+        )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("session folder  {}", app.session.dir.display()),
+            Style::new().fg(INK),
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("log             {}", app.session.log_path().display()),
+            Style::new().fg(DIM),
+        )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled("recent steps", Style::new().fg(ACCENT))));
+        for entry in app.session.recent(8) {
+            lines.push(Line::from(Span::styled(entry, Style::new().fg(DIM))));
+        }
+        lines.push(Line::from(""));
+        lines.push(hint("enter write the report   esc back"));
+    } else {
+        for line in app.report_text.lines() {
+            lines.push(Line::from(Span::styled(line.to_string(), Style::new().fg(INK))));
+        }
+        lines.push(Line::from(""));
+        if let Some(path) = &app.report_path {
+            lines.push(Line::from(Span::styled(format!("written to {}", path.display()), Style::new().fg(ACCENT))));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).block(panel(" report ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
+    let left = match &app.message {
+        Some(message) => message.as_str(),
+        None => match app.screen {
+            Screen::Menu => "↑↓ move   enter select   the letter beside a step jumps to it   q quit",
+            _ => "esc back   q quit",
+        },
+    };
+    let left_colour = if app.message.is_some() { WARN } else { Color::Rgb(150, 160, 160) };
+    let right = format!(
+        "{} · {}",
+        if app.simulated() { "simulated" } else { "real" },
+        app.probe.summary()
+    );
+    let width = area.width as usize;
+    let need = left.chars().count() + right.chars().count() + 2;
+    let mut spans = vec![Span::styled(format!(" {left}"), Style::new().fg(left_colour))];
+    if need <= width {
+        spans.push(Span::raw(" ".repeat(width - need)));
+        spans.push(Span::styled(format!("{right} "), Style::new().fg(Color::Rgb(150, 160, 160))));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::new().bg(Color::Rgb(16, 26, 28))),
+        area,
+    );
+}
+
+fn check(ok: bool, label: String, detail: String) -> Line<'static> {
+    let (tag, color) = if ok { ("[ ok ]", ACCENT) } else { ("[FAIL]", BAD) };
+    Line::from(vec![
+        Span::styled(format!(" {tag} "), Style::new().fg(color)),
+        Span::styled(label, Style::new().fg(INK)),
+        Span::styled(
+            if detail.is_empty() { String::new() } else { format!("   {detail}") },
+            Style::new().fg(DIM),
+        ),
+    ])
+}
+
+fn kv(label: &str, value: String, color: Color) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("  {:<18}", label), Style::new().fg(DIM)),
+        Span::styled(value, Style::new().fg(color)),
+    ])
+}
+
+fn hint(text: &str) -> Line<'static> {
+    Line::from(Span::styled(format!("  {text}"), Style::new().fg(DIM)))
+}
+
+fn sparkline(values: &[i32]) -> String {
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let lo = *values.iter().min().unwrap_or(&-90);
+    let hi = *values.iter().max().unwrap_or(&-30);
+    let span = (hi - lo).max(1) as f32;
+    values
+        .iter()
+        .map(|v| {
+            let level = ((*v - lo) as f32 / span * 7.0).round() as usize;
+            BLOCKS[level.min(7)]
+        })
+        .collect()
+}
+
+fn status_color(ok: Option<bool>) -> Color {
+    match ok {
+        Some(true) => ACCENT,
+        Some(false) => BAD,
+        None => WARN,
+    }
+}
+
+fn panel(title: &str) -> Block<'_> {
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT_DIM))
+        .title(Span::styled(title.to_string(), Style::new().fg(ACCENT)))
+}
+
+fn inset(area: Rect) -> Rect {
+    Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(1),
+    }
+}
