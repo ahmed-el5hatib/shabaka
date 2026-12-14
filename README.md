@@ -286,14 +286,17 @@ a login page, which is the check for "is the network I am on right now showing m
 The lists in the session folder, the crack run, a candidate passphrase check, and the hashcat
 export line. A passphrase found and "not in dictionary" are both real results.
 
-![The wordlist screen after a run that found the passphrase](docs/screenshots/wordlist.png)
+![The wordlist screen after a run that found the passphrase: KEY FOUND! [ Ahmed2024 ]](docs/screenshots/wordlist.png)
 
 ### Builder
 
 Sources, mutations, and the count, size and estimated time before it builds anything. Nothing
-is downloaded until you ask for it.
+is downloaded until you ask for it. In this shot two sources are selected but not downloaded,
+so the plan is refused and says which file is missing, which is the point: the count comes
+before the build, and a missing source stops it rather than producing a list that is not what
+the screen promised.
 
-![The builder with a computed plan](docs/screenshots/builder.png)
+![The builder with the Egyptian profile and its sources, and the plan refused for a missing source](docs/screenshots/builder.png)
 
 ### Tools
 

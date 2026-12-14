@@ -1692,14 +1692,8 @@ impl App {
         if self.screen == Screen::Menu {
             match code {
                 KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    let idx = self.move_in(MENU.len(), self.selected(), -1);
-                    self.menu.select(Some(idx));
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    let idx = self.move_in(MENU.len(), self.selected(), 1);
-                    self.menu.select(Some(idx));
-                }
+                // the letter beside a step comes first: 'k' is also the key for
+                // the PMKID screen, and the arrows do the moving
                 KeyCode::Char(c) if shortcut(c).is_some() => {
                     let index = shortcut(c).unwrap();
                     self.menu.select(Some(index));
@@ -1708,6 +1702,14 @@ impl App {
                         self.deauth_sel = self.target_index();
                         self.deauth_note = None;
                     }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    let idx = self.move_in(MENU.len(), self.selected(), -1);
+                    self.menu.select(Some(idx));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let idx = self.move_in(MENU.len(), self.selected(), 1);
+                    self.menu.select(Some(idx));
                 }
                 KeyCode::Enter => {
                     self.screen = screen_for(self.selected());

@@ -1008,7 +1008,7 @@ fn draw_builder(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             Span::styled(if b.row == i + 1 { "▌" } else { " " }, Style::new().fg(ACCENT)),
             Span::styled(format!("  [{}] {:<26}", if on { "x" } else { " " }, src.label), Style::new().fg(INK)),
-            Span::styled(format!("{:<12}", size), Style::new().fg(DIM)),
+            Span::styled(format!("{:<18}", size), Style::new().fg(DIM)),
             Span::styled(src.note, Style::new().fg(DIM)),
         ]));
     }
