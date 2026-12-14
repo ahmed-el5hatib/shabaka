@@ -56,9 +56,20 @@ pub const CHIPSETS_SOURCE: &str =
 pub const KALI_SOURCE: &str =
     "github.com/morrownr/USB-WiFi - Recommended_Adapters_for_Kali_Linux.md";
 pub const AIRCRACK_SOURCE: &str =
-    "aircrack-ng.org - compatibility_drivers_old (a deprecated page, still names ath9k_htc for the AR9271)";
+    "aircrack-ng.org - compatibility_drivers_old (a deprecated page, but it is where the per-driver injection notes are)";
 
 pub const CARDS: &[Card] = &[
+    Card {
+        chipset: "Ralink RT3070",
+        driver: "rt2800usb",
+        kernel: "2.6.31+",
+        bands: "2.4 GHz only, 40 MHz",
+        monitor: Status::Reported,
+        injection: Status::Reported,
+        note: "the card in front of him: 2.4 GHz only, so a 5 GHz network will not appear in the scan at all, and that is the card rather than the tool. aircrack-ng's own page warns that Ralink chipsets can work for a while and then stop until the adapter is replugged",
+        source: CHIPSETS_SOURCE,
+        also: Some(AIRCRACK_SOURCE),
+    },
     Card {
         chipset: "Atheros AR9271",
         driver: "ath9k_htc",
@@ -157,6 +168,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_card_he_actually_owns_says_it_is_2_4_ghz_only() {
+        let card = lookup("rt2800usb").expect("his adapter should be in the table");
+        assert_eq!(card.chipset, "Ralink RT3070");
+        assert!(card.bands.contains("2.4"), "{}", card.bands);
+        assert!(card.bands.contains("only"), "the 2.4 GHz limit must be plain: {}", card.bands);
+        assert_eq!(card.kernel, "2.6.31+");
+        assert_eq!(card.monitor, Status::Reported);
+        assert_eq!(card.injection, Status::Reported);
     }
 
     #[test]
