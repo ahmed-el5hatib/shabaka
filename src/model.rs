@@ -142,6 +142,15 @@ pub struct Report {
     pub rogue: Vec<String>,
     pub portal_devices: usize,
     pub portal_submissions: usize,
+    /// The capture leg, as it actually ran: the command line, the interface it
+    /// ran on, the frames it recorded, what airodump-ng itself said, and the
+    /// verdict. Without these a zero-frame run cannot be diagnosed from the
+    /// artifact.
+    pub capture_cmdline: String,
+    pub capture_iface: String,
+    pub capture_packets: u64,
+    pub capture_note: String,
+    pub capture_words: String,
 }
 
 impl Report {
@@ -187,6 +196,23 @@ impl Report {
             if self.handshake { format!("captured ({} handshake(s))", self.handshakes) } else { "not captured".to_string() }
         ));
         s.push_str(&format!("- pmkid: {}\n", if self.pmkid { "captured" } else { "not captured" }));
+        s.push_str("\n## capture\n\n");
+        s.push_str(&format!(
+            "- interface: {}\n",
+            if self.capture_iface.is_empty() { "-".to_string() } else { self.capture_iface.clone() }
+        ));
+        s.push_str(&format!(
+            "- command: `{}`\n",
+            if self.capture_cmdline.is_empty() { "-".to_string() } else { self.capture_cmdline.clone() }
+        ));
+        s.push_str(&format!("- frames recorded: {}\n", self.capture_packets));
+        if !self.capture_note.is_empty() {
+            s.push_str(&format!("- verdict: {}\n", self.capture_note));
+        }
+        if !self.capture_words.is_empty() {
+            s.push_str(&format!("- airodump-ng's own last line: {}\n", self.capture_words));
+        }
+
         s.push_str(&format!("- wps: {}\n", if self.wps.is_empty() { "not checked" } else { &self.wps }));
         if !self.wps_path.is_empty() {
             s.push_str(&format!(
@@ -298,7 +324,21 @@ mod tests {
             rogue: vec!["high: an open twin".into()],
             portal_devices: 3,
             portal_submissions: 1,
+            capture_cmdline: "airodump-ng -w /tmp/x/captures/handshake --output-format csv,pcap --bssid 5C:A6:E6:1B:22:0A -c 6 wlan0mon".into(),
+            capture_iface: "wlan0mon".into(),
+            capture_packets: 812,
+            capture_note: "the capture recorded 812 packets and no EAPOL in them".into(),
+            capture_words: "Waiting for beacon frame (BSSID: 5C:A6:E6:1B:22:0A) on channel 6".into(),
         }
+    }
+
+    #[test]
+    fn the_report_carries_the_capture_leg_so_a_zero_frame_run_can_be_diagnosed() {
+        let body = report().markdown();
+        assert!(body.contains("## capture"), "the report must carry the capture leg");
+        assert!(body.contains("--bssid 5C:A6:E6:1B:22:0A -c 6 wlan0mon"), "the exact command line");
+        assert!(body.contains("frames recorded: 812"));
+        assert!(body.contains("Waiting for beacon frame"));
     }
 
     #[test]

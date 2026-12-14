@@ -125,6 +125,60 @@ fn csv_path(prefix: &Path) -> PathBuf {
     PathBuf::from(format!("{}-01.csv", prefix.display()))
 }
 
+/// The capture's own command line, built in one place so the screen and the
+/// report can both show exactly what ran.
+fn capture_args(prefix: &Path, bssid: &str, channel: u16, iface: &str) -> Vec<String> {
+    vec![
+        "-w".to_string(),
+        prefix.display().to_string(),
+        "--output-format".to_string(),
+        "csv,pcap".to_string(),
+        "--bssid".to_string(),
+        bssid.to_string(),
+        "-c".to_string(),
+        channel.to_string(),
+        iface.to_string(),
+    ]
+}
+
+/// Another airodump-ng on the same radio is the one thing that makes a
+/// capture record nothing while it stays alive: the second process gets no
+/// frames. Our own scan is stopped before this runs, so anything left is
+/// either a leftover from the operator's own terminal or a scan that has not
+/// died yet.
+fn foreign_airodumps(cmdlines: &[(i32, String)], iface: &str) -> Vec<i32> {
+    let mut out = Vec::new();
+    for (pid, line) in cmdlines {
+        if !line.contains("airodump-ng") {
+            continue;
+        }
+        // the interface is the last word of airodump's own command line; a
+        // different radio is somebody else's business and is left alone
+        if !line.split_whitespace().any(|w| w == iface) {
+            continue;
+        }
+        out.push(*pid);
+    }
+    out
+}
+
+/// Every process on the machine, with its command line, read from /proc.
+fn all_cmdlines() -> Vec<(i32, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else { return out };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let line = String::from_utf8_lossy(&raw).replace('\0', " ");
+        let line = line.trim().to_string();
+        if !line.is_empty() {
+            out.push((pid, line));
+        }
+    }
+    out
+}
+
 fn cap_path(prefix: &Path) -> PathBuf {
     PathBuf::from(format!("{}-01.cap", prefix.display()))
 }
@@ -271,6 +325,40 @@ impl Real {
         Ok(())
     }
 
+    /// A scan the radio cannot hop out of: one channel, one BSSID. airodump-ng
+    /// hops by default, so a station is only in the table during the instant a
+    /// hop lands on its access point's channel, and the station table reads
+    /// empty for a phone that is plainly connected. This is the pass that makes
+    /// "no client visible" mean it.
+    pub fn start_scan_target(&mut self, iface: &str, channel: u16, bssid: &str, dir: &Path) -> Result<(), String> {
+        self.stop_scan();
+        let folder = dir.join("scan");
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let prefix = folder.join("locked");
+        let log = folder.join("locked.log");
+        let err = folder.join("locked.err");
+        let mut cmd = Command::new("airodump-ng");
+        cmd.args([
+            "-w",
+            &prefix.display().to_string(),
+            "--output-format",
+            "csv,pcap",
+            "--bssid",
+            bssid,
+            "-c",
+            &channel.to_string(),
+            iface,
+        ]);
+        let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
+        let handle2 = fs::File::create(&err).map_err(|e| e.to_string())?;
+        cmd.stdout(Stdio::from(handle)).stderr(Stdio::from(handle2)).stdin(Stdio::null());
+        let cmdline = show_cmd("airodump-ng", &cmd);
+        let child = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
+        self.scan = Some(ScanProc { child, prefix, log, err, iface: iface.to_string(), cmdline });
+        self.clients = Vec::new();
+        Ok(())
+    }
+
     pub fn poll_scan(&mut self) -> Vec<Ap> {
         if let Some(proc) = &self.scan {
             if let Ok(text) = fs::read_to_string(csv_path(&proc.prefix)) {
@@ -323,24 +411,66 @@ impl Real {
         }
     }
 
+    /// Kill any other airodump-ng on this radio, and wait for it to go. The
+    /// second process on one interface gets no frames at all, which reads
+    /// exactly like a capture that runs and records nothing.
+    pub fn free_radio(&self, iface: &str) -> Vec<String> {
+        let mut said: Vec<String> = Vec::new();
+        let mut pids = foreign_airodumps(&all_cmdlines(), iface);
+        if pids.is_empty() {
+            return said;
+        }
+        for (pid, line) in all_cmdlines() {
+            if pids.contains(&pid) {
+                said.push(format!("stopped airodump-ng {pid} on {iface}: {line}"));
+            }
+        }
+        for pid in pids.drain(..) {
+            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).output();
+        }
+        // give the driver a moment to hand the interface back
+        for _ in 0..40 {
+            if foreign_airodumps(&all_cmdlines(), iface).is_empty() {
+                said.push(format!("{iface} is free"));
+                return said;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left = foreign_airodumps(&all_cmdlines(), iface);
+        for pid in left {
+            let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).output();
+        }
+        said.push(format!("{iface} still had an airodump-ng after 2s; sent SIGKILL"));
+        said
+    }
+
     pub fn start_capture(&mut self, iface: &str, bssid: &str, channel: u16, dir: &Path) -> Result<(), String> {
         self.stop_capture();
+        // the interface has to be there at this instant: a name from a scan
+        // that airmon-ng has since renamed is the classic way a capture
+        // starts, runs, and records nothing
+        if !Path::new(&format!("/sys/class/net/{iface}")).exists() {
+            let now: Vec<String> = crate::probe::interfaces().into_iter().map(|(n, s)| format!("{n} {}", s.label())).collect();
+            return Err(format!(
+                "{iface} does not exist now, so nothing can be captured on it: the interfaces on this machine are {}",
+                if now.is_empty() { "none".to_string() } else { now.join(", ") }
+            ));
+        }
         let folder = dir.join("captures");
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&folder)
+            .map_err(|e| format!("could not create the capture folder {}: {e}", folder.display()))?;
+        if !folder.is_dir() {
+            return Err(format!("the capture folder {} is not a directory", folder.display()));
+        }
         let prefix = folder.join("handshake");
         let log = folder.join("airodump.log");
-        let mut cmd = Command::new("airodump-ng");
-        cmd.arg("-w")
-            .arg(&prefix)
-            .args(["--output-format", "csv,pcap"])
-            .arg("--bssid")
-            .arg(bssid)
-            .arg("-c")
-            .arg(channel.to_string())
-            .arg(iface);
         let err = folder.join("airodump.err");
-        let handle = fs::File::create(&log).map_err(|e| e.to_string())?;
-        let handle2 = fs::File::create(&err).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new("airodump-ng");
+        cmd.args(capture_args(&prefix, bssid, channel, iface));
+        let handle = fs::File::create(&log)
+            .map_err(|e| format!("could not open {}: {e}", log.display()))?;
+        let handle2 = fs::File::create(&err)
+            .map_err(|e| format!("could not open {}: {e}", err.display()))?;
         cmd.stdout(Stdio::from(handle)).stderr(Stdio::from(handle2)).stdin(Stdio::null());
         let cmdline = show_cmd("airodump-ng", &cmd);
         let child = cmd.spawn().map_err(|e| format!("could not start airodump-ng: {e}"))?;
@@ -349,6 +479,20 @@ impl Real {
         self.packets = 0;
         self.last_check = None;
         Ok(())
+    }
+
+    /// What the running capture is: its interface, its exact command line, and
+    /// the last thing airodump-ng itself said.
+    pub fn capture_cmdline(&self) -> Option<String> {
+        self.capture.as_ref().map(|p| p.cmdline.clone())
+    }
+
+    pub fn capture_iface(&self) -> Option<String> {
+        self.capture.as_ref().map(|p| p.iface.clone())
+    }
+
+    pub fn capture_words(&self) -> Option<String> {
+        self.capture.as_ref().map(|p| death_note(&p.err, &p.log))
     }
 
     /// (packets seen, handshakes captured). aircrack-ng on the capture file is
@@ -781,6 +925,36 @@ impl Engine {
     pub fn capture_exit(&mut self) -> Option<String> {
         match self {
             Engine::Real(r) => r.capture_exit(),
+            Engine::Sim(_) => None,
+        }
+    }
+    pub fn start_scan_target(&mut self, iface: &str, channel: u16, bssid: &str, dir: &Path) -> Result<(), String> {
+        match self {
+            Engine::Real(r) => r.start_scan_target(iface, channel, bssid, dir),
+            Engine::Sim(_) => Ok(()),
+        }
+    }
+    pub fn free_radio(&self, iface: &str) -> Vec<String> {
+        match self {
+            Engine::Real(r) => r.free_radio(iface),
+            Engine::Sim(_) => Vec::new(),
+        }
+    }
+    pub fn capture_cmdline(&self) -> Option<String> {
+        match self {
+            Engine::Real(r) => r.capture_cmdline(),
+            Engine::Sim(_) => None,
+        }
+    }
+    pub fn capture_iface(&self) -> Option<String> {
+        match self {
+            Engine::Real(r) => r.capture_iface(),
+            Engine::Sim(_) => None,
+        }
+    }
+    pub fn capture_words(&self) -> Option<String> {
+        match self {
+            Engine::Real(r) => r.capture_words(),
             Engine::Sim(_) => None,
         }
     }
@@ -1455,5 +1629,41 @@ mod death_note_tests {
         let note = death_note(&err, &log);
         assert!(note.chars().count() <= 220, "{} chars", note.chars().count());
         assert!(note.ends_with("..."), "{note}");
+    }
+}
+
+#[cfg(test)]
+mod capture_start_tests {
+    use super::*;
+
+    #[test]
+    fn the_capture_command_targets_the_bssid_on_its_channel_on_the_given_interface() {
+        let args = capture_args(Path::new("/tmp/s/captures/handshake"), "AA:BB:CC:DD:EE:FF", 11, "wlan1mon");
+        assert_eq!(
+            args,
+            vec![
+                "-w",
+                "/tmp/s/captures/handshake",
+                "--output-format",
+                "csv,pcap",
+                "--bssid",
+                "AA:BB:CC:DD:EE:FF",
+                "-c",
+                "11",
+                "wlan1mon"
+            ]
+        );
+    }
+
+    #[test]
+    fn another_airodump_on_the_same_radio_is_found_and_one_on_another_radio_is_left_alone() {
+        let cmdlines = vec![
+            (11, "airodump-ng -w /tmp/scan --output-format csv,pcap wlan1mon".to_string()),
+            (12, "airodump-ng -w /tmp/other wlan0mon".to_string()),
+            (13, "shabaka".to_string()),
+            (14, "/usr/bin/airodump-ng wlan1mon".to_string()),
+        ];
+        assert_eq!(foreign_airodumps(&cmdlines, "wlan1mon"), vec![11, 14]);
+        assert!(foreign_airodumps(&cmdlines, "wlan9mon").is_empty());
     }
 }

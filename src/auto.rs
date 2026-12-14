@@ -12,6 +12,9 @@ pub struct Facts {
     /// Clients seen on the target. No client means no four-way handshake can
     /// happen, so the chain must not sit and wait for one.
     pub clients: usize,
+    /// The locked pass on the target channel has finished, so the client count
+    /// above is the one that can be believed.
+    pub client_checked: bool,
     pub scanning: bool,
     pub aps: usize,
     pub target_locked: bool,
@@ -31,6 +34,9 @@ pub enum Action {
     LockTarget,
     /// PMKID first: it needs no client and sends nothing at the network.
     RunPmkid,
+    /// One channel, one BSSID, for a few seconds: the scan hops by default, so
+    /// this is the only pass whose station table can be believed.
+    CheckClient,
     StartCapture,
     /// Where the chain decides about frames at this network: the strategy
     /// answers it from evidence, and the only time it stops to ask is when the
@@ -54,6 +60,7 @@ impl Action {
             Action::WaitScan => "waiting for the scan",
             Action::LockTarget => "lock the network he picked",
             Action::RunPmkid => "try PMKID first (no client needed)",
+            Action::CheckClient => "check for a client with the radio locked on the target channel",
             Action::StartCapture => "start the capture",
             Action::AskDeauth => "decide about deauth",
             Action::WaitCapture => "waiting for a handshake",
@@ -93,6 +100,8 @@ pub struct Auto {
     pub last_deauth_round: Option<u64>,
     /// What the capture came to during the wait, said once.
     pub wait_verdict: Option<String>,
+    /// The zero-packet line has been said, so it is not repeated every tick.
+    pub no_frames_told: bool,
     pub wps_checked: bool,
     pub wps_found: bool,
     /// Which path produced the result, for the report.
@@ -158,6 +167,7 @@ impl Auto {
         let facts = &Facts {
             monitor_on: facts.monitor_on,
             clients: facts.clients,
+            client_checked: facts.client_checked,
             scanning: facts.scanning,
             aps: facts.aps,
             target_locked: facts.target_locked,
@@ -189,6 +199,11 @@ impl Auto {
             } else {
                 Action::Restore
             };
+        }
+        if !facts.client_checked {
+            // airodump-ng hops channels, so the station table from the wide
+            // scan is not evidence either way: one locked pass decides it
+            return Action::CheckClient;
         }
         if facts.handshakes == 0 {
             // A handshake only exists when a client associates. With no client
@@ -236,9 +251,15 @@ impl Auto {
 mod tests {
     use super::*;
 
+    /// Facts for a run that has already passed the locked client check: the
+    /// chain's capture and wait tests are about what happens after it.
+    fn after_client_check() -> Facts {
+        Facts { client_checked: true, ..Default::default() }
+    }
+
     fn picked() -> Auto {
         let mut auto = Auto::new();
-        auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A", Facts::default());
+        auto.begin("Ahmed_Home", "5C:A6:E6:1B:22:0A", after_client_check());
         // these tests are about the chain after the PMKID attempt; the PMKID,
         // preparation and WPS stages have their own tests
         auto.prepared = true;
@@ -251,6 +272,7 @@ mod tests {
     fn a_second_run_does_not_inherit_the_first_ones_results() {
         let mut auto = Auto::new();
         let stale = Facts {
+            client_checked: true,
             monitor_on: true,
             aps: 6,
             target_locked: true,
@@ -272,7 +294,7 @@ mod tests {
     fn a_stage_that_fails_stops_the_run_instead_of_finishing() {
         let mut auto = picked();
         auto.stop_with("monitor mode did not come on");
-        let facts = Facts { monitor_on: false, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: false, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::Done);
         assert!(auto.stop.is_some());
     }
@@ -280,7 +302,7 @@ mod tests {
     #[test]
     fn the_chain_runs_in_the_order_a_person_would() {
         let mut auto = picked();
-        let mut facts = Facts::default();
+        let mut facts = after_client_check();
         assert_eq!(auto.next(&facts), Action::EnableMonitor);
 
         facts.monitor_on = true;
@@ -316,7 +338,7 @@ mod tests {
     fn pmkid_runs_before_any_capture() {
         let mut auto = picked();
         auto.pmkid_done = false;
-        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::RunPmkid);
         auto.pmkid_done = true;
         assert_eq!(auto.next(&facts), Action::StartCapture, "nothing found, a client is there");
@@ -328,6 +350,7 @@ mod tests {
     fn no_client_means_no_waiting_for_a_handshake() {
         let mut auto = picked();
         let facts = Facts {
+            client_checked: true,
             monitor_on: true,
             aps: 4,
             target_locked: true,
@@ -348,6 +371,7 @@ mod tests {
         auto.wait_started = Some(std::time::Instant::now());
         auto.waited = Duration::from_secs(10);
         let facts = Facts {
+            client_checked: true,
             monitor_on: true,
             clients: 0,
             aps: 4,
@@ -365,6 +389,7 @@ mod tests {
     #[test]
     fn a_visible_client_gets_a_capture_and_a_wait() {
         let facts = Facts {
+            client_checked: true,
             monitor_on: true,
             aps: 4,
             target_locked: true,
@@ -382,7 +407,7 @@ mod tests {
     #[test]
     fn the_deauth_question_is_asked_once_and_only_once() {
         let mut auto = picked();
-        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::AskDeauth);
         auto.deauth_asked = true;
         assert_eq!(auto.next(&facts), Action::WaitCapture);
@@ -394,7 +419,7 @@ mod tests {
         let mut auto = picked();
         auto.deauth_asked = true;
         auto.deauth_ok = false;
-        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::WaitCapture);
         let mut with_handshake = facts;
         with_handshake.handshakes = 1;
@@ -406,7 +431,7 @@ mod tests {
         let mut auto = picked();
         auto.deauth_asked = true;
         auto.waited = Duration::from_secs(121);
-        let facts = Facts { monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
+        let facts = Facts { client_checked: true, monitor_on: true, clients: 1, aps: 4, target_locked: true, capturing: true, ..Default::default() };
         assert_eq!(auto.next(&facts), Action::WriteReport);
     }
 
@@ -414,7 +439,7 @@ mod tests {
     fn a_stopped_chain_does_nothing_more() {
         let mut auto = picked();
         auto.stop_with("the scan found nothing");
-        assert_eq!(auto.next(&Facts::default()), Action::Done);
+        assert_eq!(auto.next(&after_client_check()), Action::Done);
         assert!(auto.stop.unwrap().contains("nothing"));
     }
 
@@ -432,5 +457,39 @@ mod tests {
         ] {
             assert!(!action.label().is_empty());
         }
+    }
+
+    #[test]
+    fn the_locked_client_check_comes_after_pmkid_and_before_the_capture() {
+        let mut auto = picked();
+        auto.pmkid_done = false;
+        let mut facts = Facts {
+            client_checked: false,
+            monitor_on: true,
+            clients: 1,
+            aps: 4,
+            target_locked: true,
+            ..Default::default()
+        };
+        assert_eq!(auto.next(&facts), Action::RunPmkid, "PMKID needs no client, so it is still first");
+        auto.pmkid_done = true;
+        // the wide scan hops channels, so its station count is not evidence
+        assert_eq!(auto.next(&facts), Action::CheckClient);
+        facts.client_checked = true;
+        assert_eq!(auto.next(&facts), Action::StartCapture);
+    }
+
+    #[test]
+    fn a_locked_pass_that_sees_no_client_skips_the_handshake_wait() {
+        let mut auto = picked();
+        let facts = Facts {
+            client_checked: true,
+            monitor_on: true,
+            aps: 4,
+            target_locked: true,
+            clients: 0,
+            ..Default::default()
+        };
+        assert_eq!(auto.next(&facts), Action::WriteReport, "no client, so no handshake to wait for");
     }
 }

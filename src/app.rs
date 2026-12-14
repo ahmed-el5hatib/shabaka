@@ -280,6 +280,11 @@ pub struct App {
     pub capture_zero_warned: Option<u64>,
     /// Stations the scan has reported, so a change can be logged.
     pub stations_seen: usize,
+    /// The channel-locked client pass: when it started, whether it finished,
+    /// and what it came to.
+    pub client_check: Option<std::time::Instant>,
+    pub client_check_done: bool,
+    pub client_check_note: Option<String>,
     pub deauth_frames: u32,
     pub deauth_sel: usize,
     pub deauth_job: Option<Job>,
@@ -417,6 +422,9 @@ impl App {
             handshakes: 0,
             capture_zero_warned: None,
             stations_seen: 0,
+            client_check: None,
+            client_check_done: false,
+            client_check_note: None,
             deauth_frames: 64,
             deauth_sel: 0,
             deauth_job: None,
@@ -791,6 +799,80 @@ impl App {
         }
     }
 
+    /// The locked client pass. airodump-ng hops channels by default, so a
+    /// station only shows up in the instant a hop lands on its access point's
+    /// channel: the wide scan's station table reads empty for a phone that is
+    /// plainly connected. Ten seconds on one channel and one BSSID is the pass
+    /// that can be believed.
+    pub fn begin_client_check(&mut self) {
+        let target = match self.target.clone() {
+            Some(t) => t,
+            None => return,
+        };
+        let iface = match self.mon.clone().or_else(|| self.iface.clone()) {
+            Some(i) => i,
+            None => return,
+        };
+        self.stop_scan();
+        for note in self.engine.free_radio(&iface) {
+            self.log("capture", note, true);
+        }
+        let dir = self.session.dir.clone();
+        match self.engine.start_scan_target(&iface, target.channel, &target.bssid, &dir) {
+            Ok(()) => {
+                self.client_check = Some(std::time::Instant::now());
+                self.log(
+                    "capture",
+                    format!(
+                        "client check: locking the radio on channel {} against {} for 10s, because a hopping scan cannot see a client",
+                        target.channel, target.bssid
+                    ),
+                    true,
+                );
+                self.message = Some(format!(
+                    "checking for a client on channel {} with the radio locked",
+                    target.channel
+                ));
+            }
+            Err(e) => {
+                self.log("capture", format!("client check could not start: {e}"), false);
+                self.client_check_done = true;
+                self.client_check_note = Some(format!("the locked pass could not start: {e}"));
+            }
+        }
+    }
+
+    /// Called every tick: reads the locked scan while it runs, and says what it
+    /// found when the window ends.
+    pub fn poll_client_check(&mut self) {
+        let Some(started) = self.client_check else { return };
+        if let Some(why) = self.engine.scan_exit() {
+            self.client_check = None;
+            self.client_check_done = true;
+            let note = format!("the locked pass died: {why}");
+            self.log("capture", note.clone(), false);
+            self.client_check_note = Some(note);
+            return;
+        }
+        let _ = self.engine.poll_scan();
+        if started.elapsed() < std::time::Duration::from_secs(10) {
+            return;
+        }
+        let clients = self.engine.clients().len();
+        self.engine.stop_scan();
+        self.client_check = None;
+        self.client_check_done = true;
+        let note = format!(
+            "client check: 10s with the radio locked on channel {} saw {} station(s)",
+            self.target.as_ref().map(|t| t.channel).unwrap_or(0),
+            clients
+        );
+        self.log("capture", note.clone(), clients > 0);
+        self.client_check_note = Some(note.clone());
+        self.auto.steps.push(note.clone());
+        self.message = Some(note);
+    }
+
     pub fn start_capture(&mut self) {
         let target = match self.target.clone() {
             Some(t) => t,
@@ -857,6 +939,32 @@ impl App {
                 false,
             );
         }
+        // airodump-ng hops channels unless it is told one, and a hopping
+        // capture is how a run records nothing on a network that is right in
+        // front of it. The capture always gets -c, and a channel of 0 is not a
+        // channel: that means the scan never read one, so it is not guessed.
+        if !self.simulated() && target.channel == 0 {
+            let why = format!(
+                "the scan recorded no channel for {}, so the radio cannot be locked on it and a hopping capture records nothing: rescan and pick it again",
+                target.ssid
+            );
+            self.log("capture", why.clone(), false);
+            self.message = Some(why);
+            return;
+        }
+        // the wide scan hops, so its station table is not evidence: one locked
+        // pass on the target channel decides whether a client is really there
+        if !self.simulated() && !self.client_check_done {
+            if self.client_check.is_some() {
+                self.message = Some(
+                    "checking for a client with the radio locked on the target channel: the capture starts when that pass ends"
+                        .to_string(),
+                );
+                return;
+            }
+            self.begin_client_check();
+            return;
+        }
         self.log(
             "capture",
             format!("{}; client {}", pmf.label(), client.clone().unwrap_or_else(|| "none visible".into())),
@@ -874,13 +982,26 @@ impl App {
                 true,
             );
         }
+        // anything else holding the radio records nothing and leaves the
+        // capture alive with zero frames, which is the fault he saw
+        if !self.simulated() {
+            for note in self.engine.free_radio(&iface) {
+                self.log("capture", note, true);
+            }
+        }
         let dir = self.session.dir.clone();
         match self.engine.start_capture(&iface, &target.bssid, target.channel, &dir) {
             Ok(()) => {
                 self.capturing = true;
+                if let Some(line) = self.engine.capture_cmdline() {
+                    self.log("capture", format!("ran: {line}"), true);
+                }
                 self.log(
                     "capture",
-                    format!("capturing {} on channel {}", target.ssid, target.channel),
+                    format!(
+                        "capturing {} on channel {} (radio locked, it cannot hop)",
+                        target.ssid, target.channel
+                    ),
                     true,
                 );
             }
@@ -1078,6 +1199,7 @@ impl App {
     fn auto_facts(&self) -> Facts {
         Facts {
             monitor_on: self.mon.is_some(),
+            client_checked: self.client_check_done || self.simulated(),
             clients: usize::from(self.best_client(&self.auto.bssid).is_some()),
             scanning: self.scanning,
             aps: self.aps.len(),
@@ -1185,9 +1307,21 @@ impl App {
                     }
                 }
             }
+            AutoAction::CheckClient => {
+                if !self.client_check_done {
+                    if self.client_check.is_none() {
+                        self.begin_client_check();
+                    }
+                    if self.client_check.is_none() && !self.client_check_done {
+                        self.auto.stop_with("the locked client check would not start");
+                    }
+                }
+            }
             AutoAction::StartCapture => {
                 self.start_capture();
-                if !self.capturing {
+                // the client pass runs inside start_capture, so a capture that
+                // has not started yet is not a failure while it is going on
+                if !self.capturing && self.client_check.is_none() && self.client_check_done {
                     self.auto.stop_with("the capture would not start");
                 }
             }
@@ -1224,6 +1358,19 @@ impl App {
                 }
             }
             AutoAction::WaitCapture => {
+                // a capture that died leaves a window that can only come to
+                // nothing: say what airodump-ng said and stop waiting
+                if !self.simulated() {
+                    if let Some(why) = self.engine.capture_exit() {
+                        let why = self.with_manager_hint(why);
+                        self.capturing = false;
+                        self.log("capture", format!("failed: {why}"), false);
+                        self.message = Some(why.clone());
+                        self.auto.steps.push(format!("handshake: the capture process died: {why}"));
+                        self.auto.stop_with("the capture process died before the window ended");
+                        return;
+                    }
+                }
                 // the real clock, not a per-tick counter
                 let started = *self.auto.wait_started.get_or_insert_with(std::time::Instant::now);
                 self.auto.waited = started.elapsed();
@@ -1254,6 +1401,25 @@ impl App {
                 self.message = Some(format!(
                     "capture running: reconnect a device now. waiting {secs}s of 120s, {left}s left"
                 ));
+                // an empty capture is diagnosable before the window ends: say
+                // what the radio is doing and what airodump-ng itself said
+                if secs >= 15 && self.auto.no_frames_told == false && !self.simulated() {
+                    let (packets, _) = self.engine.poll_capture();
+                    if packets == 0 {
+                        self.auto.no_frames_told = true;
+                        let iface = self.engine.capture_iface().unwrap_or_default();
+                        let words = self
+                            .engine
+                            .capture_words()
+                            .unwrap_or_else(|| "it has printed nothing".to_string());
+                        let line = format!(
+                            "capture: 0 packets after 15s on {iface} (channel {}); airodump-ng itself says: {words}",
+                            self.target.as_ref().map(|t| t.channel).unwrap_or(0)
+                        );
+                        self.log("capture", line.clone(), false);
+                        self.auto.steps.push(line);
+                    }
+                }
                 // zero frames and no EAPOL are different faults; say which
                 if secs >= 120 && self.auto.wait_verdict.is_none() {
                     let (packets, _) = self.engine.poll_capture();
@@ -2342,6 +2508,16 @@ impl App {
                 .collect(),
             portal_devices: crate::portal::tally(&self.portal_hits).0,
             portal_submissions: crate::portal::tally(&self.portal_hits).1,
+            capture_cmdline: self.engine.capture_cmdline().unwrap_or_default(),
+            capture_iface: self.engine.capture_iface().unwrap_or_default(),
+            capture_packets: self.packets,
+            capture_note: self
+                .auto
+                .wait_verdict
+                .clone()
+                .or_else(|| self.client_check_note.clone())
+                .unwrap_or_default(),
+            capture_words: self.engine.capture_words().unwrap_or_default(),
         }
     }
 
@@ -2427,6 +2603,7 @@ impl App {
 
     pub fn tick(&mut self) {
         self.ticks += 1;
+        self.poll_client_check();
         self.auto_step();
 
         if self.scanning {

@@ -211,6 +211,7 @@ mod tests {
             rogue: Vec::new(),
             portal_devices: 0,
             portal_submissions: 0,
+            ..Default::default()
         }
     }
 
