@@ -382,6 +382,32 @@ pub fn parse_iw_dev(text: &str, want: &str) -> InterfaceState {
     InterfaceState::Missing
 }
 
+/// The channel the interface is on, from `iw dev`. None when it cannot be read.
+pub fn channel_of(name: &str) -> Option<u16> {
+    let iw = which("iw")?;
+    let output = Command::new(iw).arg("dev").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    parse_channel(&text, name)
+}
+
+pub fn parse_channel(text: &str, want: &str) -> Option<u16> {
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Interface ") {
+            current = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("channel ") {
+            if current.as_deref() == Some(want) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                return digits.parse().ok();
+            }
+        }
+    }
+    None
+}
+
 /// Every interface `iw dev` reports, with its type. Empty when iw is absent.
 pub fn interfaces() -> Vec<(String, InterfaceState)> {
     let iw = match which("iw") {
@@ -552,5 +578,23 @@ mod all_interfaces_tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], ("wlan1mon".to_string(), InterfaceState::Monitor));
         assert_eq!(all[1], ("wlan0".to_string(), InterfaceState::Managed));
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    const IW: &str = "phy#1\n\tInterface wlan1mon\n\t\tifindex 10\n\t\ttype monitor\n\t\tchannel 10 (2457 MHz), width: 20 MHz\nphy#0\n\tInterface wlan0\n\t\tchannel 3 (2422 MHz)\n";
+
+    #[test]
+    fn the_channel_is_read_from_iw_dev() {
+        assert_eq!(parse_channel(IW, "wlan1mon"), Some(10));
+        assert_eq!(parse_channel(IW, "wlan0"), Some(3));
+    }
+
+    #[test]
+    fn an_interface_that_is_not_there_has_no_channel() {
+        assert_eq!(parse_channel(IW, "wlan9"), None);
     }
 }

@@ -2324,8 +2324,26 @@ impl App {
                 self.deauth_note = Some(match result {
                     Ok(m) => format!("{sent} frames sent ({m})"),
                     Err(e) => {
-                        self.explain_failure("deauth", &e);
-                        format!("failed: {e}")
+                        // aireplay-ng waits on the channel the card is on and
+                        // says "No such BSSID available" when the target is
+                        // somewhere else. Name the mismatch in plain words.
+                        let hint = match (
+                            self.mon.clone().or_else(|| self.iface.clone()),
+                            self.target.clone(),
+                        ) {
+                            (Some(iface), Some(target)) => match crate::probe::channel_of(&iface) {
+                                Some(ch) if ch != target.channel => format!(
+                                    " - the card was on channel {ch} and the target is on channel {}",
+                                    target.channel
+                                ),
+                                Some(_) => String::new(),
+                                None => " - could not read which channel the card is on".to_string(),
+                            },
+                            _ => String::new(),
+                        };
+                        let full = format!("{e}{hint}");
+                        self.explain_failure("deauth", &full);
+                        format!("failed: {full}")
                     }
                 });
                 self.deauth_job = None;
