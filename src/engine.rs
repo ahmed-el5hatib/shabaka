@@ -746,18 +746,13 @@ impl Real {
             // hashcat exits 1 when the list is exhausted and 2 on an error; the
             // potfile is the answer either way, so it is what is read
             let pot_text = fs::read_to_string(&pot).unwrap_or_default();
-            for line in pot_text.lines() {
-                if line.trim().is_empty() {
-                    continue;
+            match passphrase_from_potfile(&pot_text) {
+                Some(pw) => {
+                    let _ = tx.send(JobEvent::Line(format!("KEY FOUND! [ {pw} ]")));
+                    Ok(format!("passphrase recovered with hashcat: {pw}"))
                 }
-                if let Some(pw) = line.rsplit(':').next() {
-                    if !pw.is_empty() {
-                        let _ = tx.send(JobEvent::Line(format!("KEY FOUND! [ {pw} ]")));
-                        return Ok(format!("passphrase recovered with hashcat: {pw}"));
-                    }
-                }
+                None => Err("hashcat did not recover the passphrase from the PMKID".to_string()),
             }
-            Err("hashcat did not recover the passphrase from the PMKID".to_string())
         })
     }
 
@@ -1230,6 +1225,25 @@ pub struct EntStatus {
 /// The stdout and stderr handles for a daemon we start. They are separate files:
 /// two handles on one file share a file offset and overwrite each other's bytes,
 /// which is how a hostapd log lost the MSCHAPv2 exchange asleap needs.
+/// The passphrase out of a hashcat potfile line. A potfile line is
+/// `hash:passphrase`, and a passphrase may itself contain a colon, so the split
+/// is at the first colon, not the last.
+fn passphrase_from_potfile(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        // split at the first colon: everything after it is the passphrase, and
+        // a passphrase may contain colons of its own
+        if let Some((_, pw)) = line.split_once(':') {
+            if !pw.is_empty() {
+                return Some(pw.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn log_pair(log: &Path, err: &Path) -> std::io::Result<(fs::File, fs::File)> {
     let out = fs::File::create(log)?;
     let errf = fs::File::create(err)?;
@@ -2312,5 +2326,26 @@ mod enterprise_note_tests {
             status.note
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod potfile_tests {
+    use super::*;
+
+    #[test]
+    fn a_passphrase_with_a_colon_in_it_survives_the_potfile() {
+        let pot = "WPA*01*abcdef0123456789*001122334455*66778899aabb*Ahmed*:pa:ss:word\n";
+        assert_eq!(
+            passphrase_from_potfile(pot),
+            Some("pa:ss:word".to_string()),
+            "the passphrase was cut at a colon"
+        );
+    }
+
+    #[test]
+    fn an_empty_potfile_has_no_passphrase() {
+        assert_eq!(passphrase_from_potfile(""), None);
+        assert_eq!(passphrase_from_potfile("\n\n"), None);
     }
 }
