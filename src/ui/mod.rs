@@ -79,6 +79,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Devices => draw_devices(frame, rows[2], app),
         Screen::Coverage => draw_coverage(frame, rows[2], app),
         Screen::Report => draw_report(frame, rows[2], app),
+        Screen::Cards => draw_cards(frame, rows[2], app),
     }
 
     draw_status(frame, rows[3], app);
@@ -1313,6 +1314,113 @@ fn draw_report(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
     frame.render_widget(Paragraph::new(lines).block(panel(" report ")).wrap(Wrap { trim: false }), inset(area));
+}
+
+fn draw_cards(frame: &mut Frame, area: Rect, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(6), Constraint::Length(13)])
+        .split(area);
+
+    let header = Row::new(vec![
+        Cell::from("chipset"),
+        Cell::from("driver"),
+        Cell::from("in the kernel"),
+        Cell::from("bands"),
+        Cell::from("monitor"),
+        Cell::from("injection"),
+    ])
+    .style(Style::new().fg(ACCENT).add_modifier(Modifier::BOLD));
+
+    let rows: Vec<Row> = crate::cards::CARDS
+        .iter()
+        .enumerate()
+        .map(|(i, card)| {
+            let colour = |status: crate::cards::Status| match status {
+                crate::cards::Status::Reported => ACCENT,
+                crate::cards::Status::Uncertain => WARN,
+                crate::cards::Status::No => BAD,
+            };
+            let style = if i == app.cards_sel {
+                Style::new().bg(Color::Rgb(18, 34, 36))
+            } else {
+                Style::new()
+            };
+            Row::new(vec![
+                Cell::from(card.chipset),
+                Cell::from(card.driver),
+                Cell::from(card.kernel),
+                Cell::from(card.bands),
+                Cell::from(Span::styled(card.monitor.short(), Style::new().fg(colour(card.monitor)))),
+                Cell::from(Span::styled(card.injection.short(), Style::new().fg(colour(card.injection)))),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let widths = [
+        Constraint::Length(20),
+        Constraint::Length(10),
+        Constraint::Length(24),
+        Constraint::Length(24),
+        Constraint::Length(11),
+        Constraint::Min(10),
+    ];
+    frame.render_widget(
+        Table::new(rows, widths).header(header).block(panel(" cards ")),
+        chunks[0],
+    );
+
+    let mut lines: Vec<Line> = Vec::new();
+    match crate::cards::CARDS.get(app.cards_sel) {
+        Some(card) => {
+            lines.push(Line::from(vec![
+                Span::styled("  monitor    ", Style::new().fg(DIM)),
+                Span::styled(card.monitor.label(), Style::new().fg(INK)),
+                Span::styled("     injection  ", Style::new().fg(DIM)),
+                Span::styled(card.injection.label(), Style::new().fg(INK)),
+            ]));
+            lines.push(Line::from(Span::styled(format!("  {}", card.note), Style::new().fg(INK))));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("  source", Style::new().fg(ACCENT))));
+            lines.push(Line::from(Span::styled(format!("    {}", card.source), Style::new().fg(DIM))));
+            if let Some(also) = card.also {
+                lines.push(Line::from(Span::styled(format!("    {also}"), Style::new().fg(DIM))));
+            }
+        }
+        None => lines.push(Line::from(Span::styled("  no cards in the table", Style::new().fg(DIM)))),
+    }
+    lines.push(Line::from(""));
+    let mine = app
+        .probe
+        .adapters
+        .first()
+        .and_then(|a| a.driver.as_deref())
+        .and_then(crate::cards::lookup);
+    match mine {
+        Some(card) => lines.push(Line::from(Span::styled(
+            format!("  this machine's adapter matches {} - see that row", card.chipset),
+            Style::new().fg(ACCENT),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            "  this machine's adapter is not in the table yet: the row would come from a source, not from a guess",
+            Style::new().fg(DIM),
+        ))),
+    }
+    lines.push(Line::from(Span::styled(
+        format!(
+            "  the words: {} / {} / {}",
+            crate::cards::Status::Reported.label(),
+            crate::cards::Status::Uncertain.label(),
+            crate::cards::Status::No.label()
+        ),
+        Style::new().fg(DIM),
+    )));
+    lines.push(hint("↑↓ pick a card   esc back"));
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(" the row he picked ")).wrap(Wrap { trim: false }),
+        chunks[1],
+    );
 }
 
 fn draw_status(frame: &mut Frame, area: Rect, app: &App) {

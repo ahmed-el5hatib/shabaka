@@ -146,6 +146,7 @@ rewrites this paragraph.
 | n | Devices | who is on the network, open ports, allowlist, per-device flags with fixes |
 | v | Coverage | signal per network over time, weak spots in red |
 | r | Report | the session written down, plus what to change |
+| u | Cards | will this adapter do monitor mode and injection, and where each row comes from |
 | A | Auto test | pick one network, then the whole chain runs itself |
 
 `?` on any screen shows every key that screen answers to, including the ones that work everywhere
@@ -357,6 +358,21 @@ steps driven from one place.
 
 ![Auto test, the finished chain and the adapter back in managed mode](docs/screenshots/auto-test-done.png)
 
+### Cards
+
+The question before anyone installs a driver: will this adapter do monitor mode and injection on
+Linux. One row per chipset, with the driver, the kernel it landed in, the bands, and a status for
+monitor mode and for injection. Every row prints the page it came from. The strongest word a row
+uses is "reported working, not verified by me"; "supported" is kept for a row whose driver's own
+documentation says so, and no row has that yet. Where the sources disagree the row says "uncertain"
+and the note carries both sides, which is what the MT7921au row does: mt76 is listed as doing
+monitor mode and injection, and the same page carries a note dated 2025-12-14 that monitor mode is
+broken in the mt7921u driver as of kernel 6.18.
+
+![The cards table, with the sources for the selected row](docs/screenshots/cards.png)
+
+![The MT7921au row, which is marked uncertain and says why](docs/screenshots/cards-mt7921.png)
+
 ### Capturing these on your own machine
 
 ```
@@ -449,6 +465,8 @@ done: it holds a recovered credential in the clear when one was recovered.
 ```
 
 ## What has not been proven on real hardware
+- The cards table is read from published sources, not from cards this project has run. No row
+  has been tested here, which is why none of them says "supported".
 
 Everything wireless. No wireless adapter, no aircrack-ng suite and no capabilities existed
 in the environment this was built in, so these commands have never executed against a card:

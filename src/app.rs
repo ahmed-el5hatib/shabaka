@@ -46,6 +46,7 @@ pub enum Screen {
     Devices,
     Coverage,
     Report,
+    Cards,
 }
 
 pub struct Entry {
@@ -76,6 +77,7 @@ pub const MENU: &[Entry] = &[
     Entry { key: 'n', label: "Devices", note: "who is on the network, what they expose" },
     Entry { key: 'v', label: "Coverage", note: "signal per network over time" },
     Entry { key: 'r', label: "Report", note: "the session, written down" },
+    Entry { key: 'u', label: "Cards", note: "will this adapter work, and where that comes from" },
 ];
 
 /// One letter per screen, so the menu does not depend on the arrow keys alone.
@@ -102,6 +104,7 @@ pub fn shortcut(key: char) -> Option<usize> {
         'n' => 18,
         'v' => 19,
         'r' => 20,
+        'u' => 21,
         _ => return None,
     };
     Some(index)
@@ -129,7 +132,8 @@ pub fn screen_for(index: usize) -> Screen {
         17 => Screen::Tools,
         18 => Screen::Devices,
         19 => Screen::Coverage,
-        _ => Screen::Report,
+        20 => Screen::Report,
+        _ => Screen::Cards,
     }
 }
 
@@ -317,6 +321,7 @@ pub struct App {
     pub report_text: String,
     pub help_open: bool,
     pub passive: bool,
+    pub cards_sel: usize,
     pub report_scroll: usize,
     pub export_input: Option<Input>,
     pub full_note: Option<String>,
@@ -422,6 +427,7 @@ impl App {
             report_text: String::new(),
             help_open: false,
             passive: false,
+            cards_sel: 0,
             report_scroll: 0,
             export_input: None,
             full_note: None,
@@ -2378,6 +2384,15 @@ impl App {
                 KeyCode::Enter => self.scan_devices(),
                 KeyCode::Char('k') => self.remember_device(),
                 KeyCode::Char('x') => self.forget_device(),
+                _ => {}
+            },
+            Screen::Cards => match code {
+                KeyCode::Up => {
+                    self.cards_sel = self.move_in(crate::cards::CARDS.len(), self.cards_sel, -1)
+                }
+                KeyCode::Down => {
+                    self.cards_sel = self.move_in(crate::cards::CARDS.len(), self.cards_sel, 1)
+                }
                 _ => {}
             },
             Screen::Coverage => match code {
