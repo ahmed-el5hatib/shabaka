@@ -85,6 +85,14 @@ pub struct Auto {
     pub wps_checking: bool,
     /// The wait stage has told him to reconnect a device, once.
     pub told_to_reconnect: bool,
+    /// When the wait stage actually started, on the real clock. The counter it
+    /// used before was incremented per tick, so "60 seconds" of waiting
+    /// finished in a second or two and the capture window did not exist.
+    pub wait_started: Option<std::time::Instant>,
+    /// The last second at which a deauth round was sent during the wait.
+    pub last_deauth_round: Option<u64>,
+    /// What the capture came to during the wait, said once.
+    pub wait_verdict: Option<String>,
     pub wps_checked: bool,
     pub wps_found: bool,
     /// Which path produced the result, for the report.
@@ -118,6 +126,9 @@ impl Auto {
         self.wps_done = false;
         self.wps_checking = false;
         self.told_to_reconnect = false;
+        self.wait_started = None;
+        self.last_deauth_round = None;
+        self.wait_verdict = None;
         self.wps_checked = false;
         self.wps_found = false;
         self.winner = None;
@@ -183,7 +194,9 @@ impl Auto {
             // A handshake only exists when a client associates. With no client
             // visible there is nothing to wait for, so the leg is skipped
             // rather than sat on.
-            if facts.clients == 0 {
+            // once the window has started it runs to the end: his phone going
+            // away mid-reconnect is the reconnect, not a reason to bail out
+            if facts.clients == 0 && self.wait_started.is_none() {
                 return if !self.wps_done {
                     Action::RunWps
                 } else if !facts.reported {
@@ -326,6 +339,27 @@ mod tests {
         assert_eq!(auto.next(&facts), Action::RunWps);
         auto.wps_done = true;
         assert_eq!(auto.next(&facts), Action::WriteReport);
+    }
+
+    #[test]
+    fn the_window_runs_to_the_end_even_if_the_client_disappears() {
+        let mut auto = picked();
+        auto.deauth_asked = true;
+        auto.wait_started = Some(std::time::Instant::now());
+        auto.waited = Duration::from_secs(10);
+        let facts = Facts {
+            monitor_on: true,
+            clients: 0,
+            aps: 4,
+            target_locked: true,
+            capturing: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            auto.next(&facts),
+            Action::WaitCapture,
+            "mid-wait, the phone toggling is the point"
+        );
     }
 
     #[test]

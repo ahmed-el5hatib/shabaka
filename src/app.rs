@@ -1202,7 +1202,9 @@ impl App {
                 }
             }
             AutoAction::WaitCapture => {
-                self.auto.waited += std::time::Duration::from_millis(200);
+                // the real clock, not a per-tick counter
+                let started = *self.auto.wait_started.get_or_insert_with(std::time::Instant::now);
+                self.auto.waited = started.elapsed();
                 // A handshake exists only at the moment a client associates, so
                 // the capture has to be running while that happens, and he has
                 // to be told to make it happen.
@@ -1218,11 +1220,29 @@ impl App {
                             .to_string(),
                     );
                 }
-                if self.auto.deauth_ok
-                    && self.auto.waited.as_secs() > 0
-                    && self.auto.waited.as_secs() % 30 == 0
-                {
+                // a client is visible: keep knocking so it re-associates inside
+                // the window, whatever the strategy's first choice was
+                let secs = self.auto.waited.as_secs();
+                if secs > 0 && secs % 30 == 0 && self.auto.last_deauth_round != Some(secs) {
+                    self.auto.last_deauth_round = Some(secs);
                     self.send_deauth();
+                }
+                // show the window, so a person can act inside it
+                let left = 120u64.saturating_sub(secs);
+                self.message = Some(format!(
+                    "capture running: reconnect a device now. waiting {secs}s of 120s, {left}s left"
+                ));
+                // zero frames and no EAPOL are different faults; say which
+                if secs >= 120 && self.auto.wait_verdict.is_none() {
+                    let (packets, _) = self.engine.poll_capture();
+                    let verdict = if packets == 0 {
+                        "the capture recorded no frames at all during the wait: the adapter was not capturing".to_string()
+                    } else {
+                        format!("the capture recorded {packets} packets and no EAPOL in them: the client did not re-associate inside the window")
+                    };
+                    self.auto.steps.push(format!("handshake: {verdict}"));
+                    self.log("auto", verdict.clone(), false);
+                    self.auto.wait_verdict = Some(verdict);
                 }
             }
             AutoAction::RunWps => {
